@@ -296,7 +296,8 @@ function OrdersTab({ orders, customerId }) {
 
 // ── STATEMENT TAB ─────────────────────────────────────────────
 function StatementTab({ statement, customer }) {
-  const { displayName: userName } = useAuth();
+  const { displayName: userName, userRole } = useAuth();
+  const canConsolidate = ["admin", "head_of_sales"].includes(userRole);
   const [exporting, setExporting]     = useState(false);
   const [exportError, setExportError] = useState("");
 
@@ -349,6 +350,13 @@ function StatementTab({ statement, customer }) {
 
   return (
     <div>
+      {canConsolidate && customer?.id && (
+        <div style={{ marginBottom: "12px", fontSize: "13px" }}>
+          <a href={`/reports?type=account-statement&customerIds=${customer.id}`} style={{ color: "#E8512A", fontWeight: 700 }}>
+            Open the full account statement (outstanding, ageing, combine with other companies) →
+          </a>
+        </div>
+      )}
       {/* Toolbar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "8px" }}>
         <div style={{ fontSize: "13px", color: "#888" }}>

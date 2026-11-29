@@ -21,6 +21,7 @@ import { FinancialOrders, OperationalOrders, SupplierTable, OrderCards } from ".
 import PaymentsReceivedReport from "./PaymentsReceivedReport";
 import OrderPnlReport from "./OrderPnlReport";
 import ProductCashReport from "./ProductCashReport";
+import AccountStatementReport from "./AccountStatementReport";
 
 const kes = n => `KES ${Math.round(n || 0).toLocaleString("en-KE")}`;
 
@@ -31,6 +32,11 @@ export default function Reports({ refreshKey = 0 } = {}) {
 
   // The role is not known until auth loads, so only check access afterwards.
   const [reportType, setReportType] = useState(() => (REPORTS[searchParams.get("type")] ? searchParams.get("type") : "production"));
+  const initialStatementIds = useMemo(
+    () => (searchParams.get("customerIds") || "").split(",").map(s => s.trim()).filter(Boolean),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const [range, setRange] = useState(() => presetRange("this_month", nairobiToday()));
   const [search, setSearch] = useState("");
   const [clientFilter, setClientFilter] = useState(null);
@@ -190,7 +196,7 @@ export default function Reports({ refreshKey = 0 } = {}) {
 
   if (!data.loaded) return <Loading />;
 
-  const isOwnView = meta?.kind === "payments" || meta?.kind === "pnl" || meta?.kind === "productCash";
+  const isOwnView = meta?.kind === "payments" || meta?.kind === "pnl" || meta?.kind === "productCash" || meta?.kind === "statement";
 
   return (
     <div style={{ padding: isMobile ? "16px 12px" : "20px 16px", color: C.ink }}>
@@ -243,6 +249,7 @@ export default function Reports({ refreshKey = 0 } = {}) {
 
       {meta?.kind === "payments" && <PaymentsReceivedReport range={range} today={today} onRangeChange={setRange} />}
       {meta?.kind === "pnl" && <OrderPnlReport range={range} today={today} onRangeChange={setRange} />}
+      {meta?.kind === "statement" && <AccountStatementReport today={today} initialIds={initialStatementIds} />}
       {meta?.kind === "productCash" && <ProductCashReport range={range} today={today} onRangeChange={setRange} />}
 
       {!isOwnView && !data.error && (

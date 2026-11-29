@@ -9,6 +9,7 @@ export const REPORTS = {
   production:           { label: "In production",      kind: "orders",   range: false, hint: "Orders currently in production" },
   ready:                { label: "Ready for delivery", kind: "orders",   range: false, hint: "Finished and waiting to be delivered" },
   workload:             { label: "Workload",           kind: "orders",   range: false, hint: "Everything between material check and ready" },
+  "account-statement":  { label: "Account statements", kind: "statement", range: false, finance: true, hint: "Per-company or combined client statement, with the records behind every figure" },
   receivables:          { label: "Receivables",        kind: "orders",   range: false, financial: true, hint: "Invoiced orders with money still owed" },
   collections:          { label: "Collections due",    kind: "orders",   range: true,  rangeOn: "payment due date", financial: true, hint: "Money owed whose payment falls due in the period" },
   "payments-received":  { label: "Payments received",  kind: "payments", range: true,  finance: true, hint: "What customers paid between two dates" },
@@ -22,7 +23,7 @@ export const REPORTS = {
 
 export const GROUPS = [
   { id: "operations", label: "Operations",    reports: ["overdue", "due-week", "production", "ready", "workload"] },
-  { id: "money-in",   label: "Money in",      reports: ["receivables", "collections", "payments-received"] },
+  { id: "money-in",   label: "Money in",      reports: ["account-statement", "receivables", "collections", "payments-received"] },
   { id: "sales",      label: "Sales & profit", reports: ["sales-week", "completed", "product-cash", "order-pnl"] },
   { id: "suppliers",  label: "Suppliers",     reports: ["supplier-payables", "supplier-purchases"] },
 ];
