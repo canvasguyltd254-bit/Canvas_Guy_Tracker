@@ -142,7 +142,9 @@ export default function DeliveryNotePage() {
           margin: 32px auto;
           padding: 40px 48px;
           box-shadow: 0 4px 24px rgba(0,0,0,0.1);
+          overflow-wrap: anywhere;
         }
+        .document-header > div { min-width: 0; }
 
         .toolbar {
           max-width: 800px;
@@ -166,9 +168,12 @@ export default function DeliveryNotePage() {
         .toggle-link:hover { background: #f9fafb; }
 
         @media print {
+          @page { size: A4 portrait; margin: 15mm; }
           body { background: #fff; }
           .no-print { display: none !important; }
-          .page { margin: 0; box-shadow: none; padding: 24px 32px; }
+          .page { margin: 0; max-width: none; box-shadow: none; padding: 0; }
+          .page thead { display: table-header-group; }
+          .page tr, .signature-block { break-inside: avoid; }
         }
 
         table { border-collapse: collapse; width: 100%; }
@@ -215,7 +220,7 @@ export default function DeliveryNotePage() {
       <div className="page">
 
         {/* ── Header ── */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 28, borderBottom: '3px solid #E8512A', paddingBottom: 18 }}>
+        <div className="document-header" style={{ display: 'flex', gap: 24, justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 28, borderBottom: '3px solid #E8512A', paddingBottom: 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <img src="/canvas-guy-logo.png" alt="Canvas Guy Limited" style={{ width: 64, height: 64, objectFit: 'contain' }} />
             <div style={{ fontSize: 11, color: '#6b7280', lineHeight: 1.7 }}>
@@ -239,7 +244,7 @@ export default function DeliveryNotePage() {
         </div>
 
         {/* ── Client + Delivery info ── */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24, marginBottom: 24 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 24, marginBottom: 24 }}>
           <div>
             <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#9ca3af', letterSpacing: '0.08em', marginBottom: 6 }}>Deliver To</div>
             <div style={{ fontSize: 14, fontWeight: 800, color: '#111', marginBottom: 4 }}>{order.client}</div>
@@ -373,7 +378,7 @@ export default function DeliveryNotePage() {
         )}
 
         {/* ── Signature block ── */}
-        <div style={{ borderTop: '2px solid #e5e7eb', paddingTop: 24, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24 }}>
+        <div className="signature-block" style={{ borderTop: '2px solid #e5e7eb', paddingTop: 24, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 24 }}>
           {['Prepared by (Canvas Guy)', 'Delivered by', 'Received by (Client)'].map(label => (
             <div key={label}>
               <div style={{ borderBottom: '1.5px solid #374151', marginBottom: 6, height: 40 }} />

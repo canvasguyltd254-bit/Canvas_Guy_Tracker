@@ -15,6 +15,7 @@
 const PDFDocument = require('pdfkit');
 const nodePath    = require('path');
 const nodeFs      = require('fs');
+const { PORTRAIT_MARGIN, CELL_PAD, LINE_H, measureText, paintText, flowRow } = require('./pdf_layout');
 
 // Logo embedded in delivery note PDFs — same position in both copy variants.
 const LOGO_PATH = nodePath.join(__dirname, '..', 'public', 'canvas-guy-logo.png');
@@ -100,6 +101,26 @@ function drawCenter(doc, text, centerX, y, { font = 'Helvetica', size = 6.5, col
   const str = String(text ?? '');
   const w   = doc.widthOfString(str);
   doc.fillColor(color).text(str, centerX - w / 2, y, { lineBreak: false });
+}
+
+// Use the same masthead for downloads from Orders and CRM. Keep the logo on
+// white and the invoice number in its own column, separate from the brand.
+function drawInvoiceMasthead(doc, margin, invoiceNumber) {
+  const right = PW - margin;
+  const logoW = 52 * MM;
+  const bandX = margin + logoW;
+  const refW = 52 * MM;
+  const titleStyle = { font: 'Helvetica-Bold', color: WHITE, align: 'right' };
+  const ref = measureText(doc, invoiceNumber, right - refW, refW, { ...titleStyle, size: 9 });
+  const h = Math.max(26 * MM, 16.5 * MM + 11 * ref.lines.length + CELL_PAD);
+  fillRect(doc, 0, 0, PW, h, WHITE);
+  fillRect(doc, bandX, 0, PW - bandX, h, CORAL);
+  if (HAS_LOGO) doc.image(LOGO_PATH, margin, 3 * MM, { fit: [logoW, 20 * MM] });
+  drawLeft(doc, 'CANVAS GUY LIMITED', bandX + 2.5 * MM, 5 * MM, { font: 'Helvetica-Bold', size: 14, color: WHITE });
+  drawLeft(doc, 'Furniture & Interiors', bandX + 2.5 * MM, 13 * MM, { size: 8, color: WHITE });
+  paintText(doc, measureText(doc, 'INVOICE', right - refW, refW, { ...titleStyle, size: 18 }), 5 * MM);
+  paintText(doc, ref, 16.5 * MM, { step: 11 });
+  return h;
 }
 
 // ── Landscape column definitions (x + w in mm, converted below) ───────────────
@@ -1782,6 +1803,8 @@ function buildReportPDF(data) {
       // ── Delivery note (portrait A4) ───────────────────────────────────────
       const deliveryNote = data.deliveryNote;
       if (deliveryNote != null) {
+        const PM = PORTRAIT_MARGIN;
+        const PCW = PW - 2 * PM;
         const order       = deliveryNote.order    || {};
         const items       = deliveryNote.items    || [];
         const batch       = deliveryNote.batch    || null;
@@ -1860,11 +1883,9 @@ function buildReportPDF(data) {
             BAND_X + 3 * MM, 10 * MM, { size: 5.5, color: '#FFD0C0' });
 
           // Document title far right — only this differs between variants
-          doc.font('Helvetica-Bold').fontSize(13).fillColor(WHITE)
-            .text(docTitle, PM, 4.5 * MM, { width: PCW, align: 'right', lineBreak: false });
+          paintText(doc, measureText(doc, docTitle, PM, PCW, { font: 'Helvetica-Bold', size: 13, color: WHITE, align: 'right' }), 4.5 * MM);
           if (showAmounts) {
-            doc.font('Helvetica').fontSize(5).fillColor('#FFD0C0')
-              .text('● CONFIDENTIAL', PM, 11 * MM, { width: PCW, align: 'right', lineBreak: false });
+            paintText(doc, measureText(doc, '● CONFIDENTIAL', PM, PCW, { size: 5, color: '#FFD0C0', align: 'right' }), 11 * MM);
           }
           return 18 * MM;
         }
@@ -1874,18 +1895,19 @@ function buildReportPDF(data) {
         // ── Order number bar (dark) ──────────────────────────────────────
         const orderLine = [order.order_num, batchNum != null ? `Batch ${batchNum}` : null]
           .filter(Boolean).join(' · ');
-        fillRect(doc, PM, y, PCW, 9.5 * MM, '#0F172A');
-        // Coral left accent stripe
-        fillRect(doc, PM, y, 2.5 * MM, 9.5 * MM, CORAL);
-        doc.font('Helvetica-Bold').fontSize(10).fillColor(WHITE)
-          .text(orderLine, PM + 6 * MM, y + 2.6 * MM, { lineBreak: false });
-
         const todayFmt = fmtDate(new Date().toISOString().split('T')[0]);
         const dueLabel = batch ? `Delivery: ${fmtDate(delivDate)}` : `Due: ${fmtDate(delivDate)}`;
-        doc.font('Helvetica').fontSize(6.5).fillColor('#94A3B8')
-          .text(`${dueLabel}  ·  Issued: ${todayFmt}`, PM, y + 2.9 * MM,
-            { width: PCW - 3 * MM, align: 'right', lineBreak: false });
-        y += 13 * MM;
+        const dateW = 64 * MM;
+        const orderBlock = measureText(doc, orderLine, PM + 6 * MM, PCW - dateW - 10 * MM,
+          { font: 'Helvetica-Bold', size: 10, color: WHITE });
+        const dateBlock = measureText(doc, `${dueLabel}  ·  Issued: ${todayFmt}`, PM + PCW - dateW - 3 * MM, dateW,
+          { size: 6.5, color: '#94A3B8', align: 'right' });
+        const barH = Math.max(9.5 * MM, 12 + 12 * Math.max(orderBlock.lines.length, dateBlock.lines.length));
+        fillRect(doc, PM, y, PCW, barH, '#0F172A');
+        fillRect(doc, PM, y, 2.5 * MM, barH, CORAL);
+        paintText(doc, orderBlock, y + 2.6 * MM, { step: 12 });
+        paintText(doc, dateBlock, y + 2.9 * MM);
+        y += barH + 3.5 * MM;
 
         // ── Deliver To + Logistics (2-column) ────────────────────────────
         const COL_W  = (PCW / 2) - 5 * MM;
@@ -1898,23 +1920,16 @@ function buildReportPDF(data) {
         doc.font('Helvetica-Bold').fontSize(6.5).fillColor(CORAL)
           .text('DELIVER TO', PM + 4 * MM, ly, { lineBreak: false });
         ly += 5.5 * MM;
-        doc.font('Helvetica-Bold').fontSize(12).fillColor('#111111')
-          .text(order.client || '—', PM, ly, { width: COL_W, lineBreak: false });
-        ly += 6 * MM;
+        ly = paintText(doc, measureText(doc, order.client || '—', PM, COL_W,
+          { font: 'Helvetica-Bold', size: 12, color: '#111111' }), ly, { step: 15 }) + 2;
         if (order.contact_person) {
-          doc.font('Helvetica').fontSize(8).fillColor(DGRAY)
-            .text(order.contact_person, PM, ly, { width: COL_W, lineBreak: false });
-          ly += 4 * MM;
+          ly = paintText(doc, measureText(doc, order.contact_person, PM, COL_W, { size: 8 }), ly, { step: 11 });
         }
         if (order.delivery_contact && order.delivery_contact !== order.contact_person) {
-          doc.font('Helvetica').fontSize(8).fillColor(DGRAY)
-            .text(order.delivery_contact, PM, ly, { width: COL_W, lineBreak: false });
-          ly += 4 * MM;
+          ly = paintText(doc, measureText(doc, order.delivery_contact, PM, COL_W, { size: 8 }), ly, { step: 11 });
         }
         if (delivLoc) {
-          doc.font('Helvetica').fontSize(7.5).fillColor('#6B7280')
-            .text(delivLoc, PM, ly, { width: COL_W });
-          ly = doc.y + 2 * MM;
+          ly = paintText(doc, measureText(doc, delivLoc, PM, COL_W, { size: 7.5, color: '#6B7280' }), ly);
         }
 
         // Right: logistics / order detail fields
@@ -1938,36 +1953,35 @@ function buildReportPDF(data) {
         rightFields.forEach(({ label, value }) => {
           doc.font('Helvetica-Bold').fontSize(6).fillColor('#9CA3AF')
             .text(label, COL2_X, ry, { lineBreak: false });
-          doc.font('Helvetica-Bold').fontSize(8).fillColor('#111111')
-            .text(String(value), COL2_X + 24 * MM, ry, { width: COL_W - 24 * MM, lineBreak: false });
-          ry += 5 * MM;
+          const end = paintText(doc, measureText(doc, value, COL2_X + 26 * MM, COL_W - 26 * MM,
+            { font: 'Helvetica-Bold', size: 8, color: '#111111' }), ry, { step: 11 });
+          ry = Math.max(ry + 5 * MM, end + 2);
         });
 
         y = Math.max(ly, ry) + 4 * MM;
 
         // ── Instructions boxes ────────────────────────────────────────────
-        if (order.delivery_instructions) {
-          const bxH = 10 * MM;
-          fillRect(doc, PM, y, PCW, bxH, '#FFF7ED');
-          doc.save().rect(PM, y, PCW, bxH).lineWidth(1).strokeColor('#FED7AA').stroke().restore();
-          doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#92400E')
-            .text('Special instructions: ', PM + 3 * MM, y + 3 * MM, { continued: true, lineBreak: false });
-          doc.font('Helvetica').fontSize(7.5).fillColor('#92400E')
-            .text(order.delivery_instructions, { lineBreak: false });
-          y += bxH + 3 * MM;
+        const nextDnPage = () => { doc.addPage(); return drawDnHeader() + 4 * MM; };
+        const dnBottom = PH - DN_BOT;
+        const reserveDn = (y, h) => y + h > dnBottom ? nextDnPage() : y;
+        function noteBox(label, value, bg, border, color) {
+          if (!value) return;
+          const labelW = 30 * MM;
+          const cells = [
+            measureText(doc, label, PM + CELL_PAD, labelW - 2 * CELL_PAD, { size: 7.5, font: 'Helvetica-Bold', color }),
+            measureText(doc, value, PM + labelW, PCW - labelW - CELL_PAD, { size: 7.5, color }),
+          ];
+          y = flowRow(doc, y, cells, { minHeight: 10 * MM, bottom: dnBottom, freshY: 22 * MM, nextPage: nextDnPage,
+            background(at, h) {
+              fillRect(doc, PM, at, PCW, h, bg);
+              doc.save().rect(PM, at, PCW, h).lineWidth(1).strokeColor(border).stroke().restore();
+            },
+          }) + 3 * MM;
         }
-        if (batch && batch.notes) {
-          const bxH = 10 * MM;
-          fillRect(doc, PM, y, PCW, bxH, '#F0F9FF');
-          doc.save().rect(PM, y, PCW, bxH).lineWidth(1).strokeColor('#BAE6FD').stroke().restore();
-          doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#0369A1')
-            .text('Batch notes: ', PM + 3 * MM, y + 3 * MM, { continued: true, lineBreak: false });
-          doc.font('Helvetica').fontSize(7.5).fillColor('#0369A1')
-            .text(batch.notes, { lineBreak: false });
-          y += bxH + 3 * MM;
-        }
+        noteBox('Special instructions:', order.delivery_instructions, '#FFF7ED', '#FED7AA', '#92400E');
+        noteBox('Batch notes:', batch?.notes, '#F0F9FF', '#BAE6FD', '#0369A1');
 
-        y += 2 * MM;
+        y = reserveDn(y + 2 * MM, 6.5 * MM + DN_HDR + DN_ROW);
 
         // ── Section label + items table ───────────────────────────────────
         fillRect(doc, PM, y, 2 * MM, 4.5 * MM, CORAL);
@@ -1990,15 +2004,6 @@ function buildReportPDF(data) {
 
         // Item rows
         regularItems.forEach((item, idx) => {
-          if (y + DN_ROW > PH - DN_BOT) {
-            doc.addPage();
-            y = drawDnHeader() + 4 * MM;
-            y = drawDnTableHeader(y);
-          }
-          fillRect(doc, PM, y, PCW, DN_ROW, idx % 2 === 0 ? LGRAY : WHITE);
-          doc.save().moveTo(PM, y + DN_ROW).lineTo(PM + PCW, y + DN_ROW)
-            .lineWidth(0.2).stroke(MGRAY).restore();
-
           const spec = [item.size, item.finish_type, item.finish_color, item.wood_type]
             .filter(Boolean).join(' · ') || item.description || '—';
           const rowTotal = (parseFloat(item.unit_price) || 0) * (parseInt(item.quantity) || 1);
@@ -2010,21 +2015,22 @@ function buildReportPDF(data) {
             unit_price: `KES ${fmtKes(item.unit_price)}`,
             total:      `KES ${fmtKes(rowTotal)}`,
           };
-          dnCols.forEach(col => {
-            const x    = PM + col.x;
-            const text = vals[col.key] || '—';
-            const opts = { font: col.bold ? 'Helvetica-Bold' : 'Helvetica', size: 6.5, color: DGRAY, maxW: col.w };
-            if (col.right)       drawRight(doc, text, x + col.w, y + 1.5 * MM, opts);
-            else if (col.centre) drawCenter(doc, text, x + col.w / 2, y + 1.5 * MM, opts);
-            else                 drawLeft(doc, text, x, y + 1.5 * MM, opts);
+          const cells = dnCols.map(col => measureText(doc, vals[col.key] || '—',
+            PM + col.x + CELL_PAD, col.w - 2 * CELL_PAD, {
+              font: col.bold ? 'Helvetica-Bold' : 'Helvetica', size: 6.5,
+              align: col.right ? 'right' : col.centre ? 'center' : 'left',
+            }));
+          y = flowRow(doc, y, cells, { minHeight: DN_ROW, bottom: dnBottom, freshY: 22 * MM + DN_HDR,
+            nextPage: () => drawDnTableHeader(nextDnPage()),
+            background: (at, h) => fillRect(doc, PM, at, PCW, h, idx % 2 === 0 ? LGRAY : WHITE),
           });
-          y += DN_ROW;
         });
 
         // ── Amounts footer (internal copy) ────────────────────────────────
         if (showAmounts) {
           // Items subtotal
           const subH = 6 * MM;
+          y = reserveDn(y, subH);
           fillRect(doc, PM, y, PCW, subH, WHITE);
           doc.save().moveTo(PM, y + subH).lineTo(PM + PCW, y + subH)
             .lineWidth(0.8).stroke('#E5E7EB').restore();
@@ -2034,6 +2040,7 @@ function buildReportPDF(data) {
 
           chargeItems.forEach(ci => {
             const ciH = 5.5 * MM;
+            y = reserveDn(y, ciH);
             fillRect(doc, PM, y, PCW, ciH, WHITE);
             doc.save().moveTo(PM, y + ciH).lineTo(PM + PCW, y + ciH)
               .lineWidth(0.2).stroke(MGRAY).restore();
@@ -2044,6 +2051,7 @@ function buildReportPDF(data) {
           });
 
           // Contract total dark bar
+          y = reserveDn(y, 11 * MM);
           fillRect(doc, PM, y, PCW, 8.5 * MM, '#111827');
           drawLeft(doc, 'CONTRACT TOTAL', PM + 2 * MM, y + 1.5 * MM,
             { font: 'Helvetica-Bold', size: 7.5, color: WHITE });
@@ -2053,7 +2061,7 @@ function buildReportPDF(data) {
         }
 
         // ── Total pieces badge ────────────────────────────────────────────
-        y += 3 * MM;
+        y = reserveDn(y + 3 * MM, 22 * MM);
         const BADGE_W = 32 * MM;
         const BADGE_H = 17 * MM;
         const BADGE_X = PM + PCW - BADGE_W;
@@ -2061,10 +2069,8 @@ function buildReportPDF(data) {
         doc.save().rect(BADGE_X, y, BADGE_W, BADGE_H).lineWidth(2).strokeColor(CORAL).stroke().restore();
         // Coral top accent strip
         fillRect(doc, BADGE_X, y, BADGE_W, 3.5 * MM, CORAL);
-        doc.font('Helvetica-Bold').fontSize(5.5).fillColor(WHITE)
-          .text('TOTAL PIECES', BADGE_X, y + 1 * MM, { width: BADGE_W, align: 'center', lineBreak: false });
-        doc.font('Helvetica-Bold').fontSize(22).fillColor(CORAL)
-          .text(String(totalPieces), BADGE_X, y + 5.5 * MM, { width: BADGE_W, align: 'center', lineBreak: false });
+        drawCenter(doc, 'TOTAL PIECES', BADGE_X + BADGE_W / 2, y + 1 * MM, { font: 'Helvetica-Bold', size: 5.5, color: WHITE });
+        drawCenter(doc, totalPieces, BADGE_X + BADGE_W / 2, y + 5.5 * MM, { font: 'Helvetica-Bold', size: 22, color: CORAL });
         y += BADGE_H + 5 * MM;
 
         // ── Payment summary (internal only) ──────────────────────────────
@@ -2077,6 +2083,7 @@ function buildReportPDF(data) {
           const CARD_GAP = 4 * MM;
           const CARD_W   = (PCW - 2 * CARD_GAP) / 3;
           const CARD_H   = 20 * MM;
+          y = reserveDn(y, CARD_H + 5 * MM);
           let cx = PM;
           summaryCards.forEach(({ label, value, color, accent }) => {
             const isBalance = label === 'Balance Due';
@@ -2085,10 +2092,10 @@ function buildReportPDF(data) {
             doc.save().rect(cx, y, CARD_W, CARD_H).lineWidth(1.5).strokeColor(accent).stroke().restore();
             // Top accent stripe
             fillRect(doc, cx, y, CARD_W, 2.5 * MM, accent);
-            doc.font('Helvetica-Bold').fontSize(6).fillColor('#6B7280')
-              .text(label.toUpperCase(), cx, y + 6 * MM, { width: CARD_W, align: 'center', lineBreak: false });
-            doc.font('Helvetica-Bold').fontSize(11).fillColor(color)
-              .text(value, cx, y + 12 * MM, { width: CARD_W, align: 'center', lineBreak: false });
+            drawCenter(doc, label.toUpperCase(), cx + CARD_W / 2, y + 6 * MM,
+              { font: 'Helvetica-Bold', size: 6, color: '#6B7280' });
+            drawCenter(doc, value, cx + CARD_W / 2, y + 12 * MM,
+              { font: 'Helvetica-Bold', size: 11, color });
             cx += CARD_W + CARD_GAP;
           });
           y += CARD_H + 5 * MM;
@@ -2096,6 +2103,7 @@ function buildReportPDF(data) {
 
         // ── Signature block ───────────────────────────────────────────────
         const SIG_H     = 30 * MM;
+        y = reserveDn(y, SIG_H + 12 * MM);
         fillRect(doc, PM, y, PCW, SIG_H, '#F9FAFB');
         // Coral top accent
         fillRect(doc, PM, y, PCW, 1.5 * MM, CORAL);
@@ -2121,10 +2129,8 @@ function buildReportPDF(data) {
         doc.font('Helvetica').fontSize(6.5).fillColor('#9CA3AF')
           .text('Canvas Guy Limited  ·  Ruiru, Kiambu County, Kenya', PM, y, { lineBreak: false });
         const footRight = [order.order_num, showAmounts ? 'CONFIDENTIAL' : null].filter(Boolean).join(' · ');
-        if (footRight) {
-          doc.font('Helvetica-Bold').fontSize(6.5).fillColor('#9CA3AF')
-            .text(footRight, PM, y, { width: PCW, align: 'right', lineBreak: false });
-        }
+        if (footRight) paintText(doc, measureText(doc, footRight, PM + PCW / 2, PCW / 2,
+          { font: 'Helvetica-Bold', size: 6.5, color: '#9CA3AF', align: 'right' }), y);
 
         doc.end();
         return;
@@ -2670,6 +2676,12 @@ function buildReportPDF(data) {
 
       // ── Invoice PDF (portrait A4, client-facing) ─────────────────────────────
       if (data.invoicePdf != null) {
+        const PM = PORTRAIT_MARGIN;
+        const PCW = PW - 2 * PM;
+        doc = new PDFDocument({ size: [PW, PH], margin: 0 });
+        doc.on('data', c => chunks.push(c));
+        doc.on('end', () => resolve(Buffer.concat(chunks)));
+        doc.on('error', reject);
         const order    = data.invoicePdf.order || {};
         const customer = order.customers || {};
         const items    = order.order_items || [];
@@ -2679,14 +2691,15 @@ function buildReportPDF(data) {
         const balance   = parseFloat(order.total_value || 0) - totalPaid;
 
         // Header
-        fillRect(doc, 0, 0, PW, 28 * MM, CORAL);
-        if (HAS_LOGO) doc.image(LOGO_PATH, PM, 4 * MM, { height: 20 * MM, fit: [55 * MM, 20 * MM] });
-        doc.font('Helvetica-Bold').fontSize(18).fillColor(WHITE)
-           .text('INVOICE', 0, 9 * MM, { align: 'center', lineBreak: false });
-        doc.font('Helvetica').fontSize(8).fillColor(WHITE)
-           .text(order.invoice_number || order.order_num || '', 0, 18 * MM, { align: 'center', lineBreak: false });
-
-        let y = 32 * MM;
+        let y = drawInvoiceMasthead(doc, PM, order.invoice_number || order.order_num || 'PENDING') + 4 * MM;
+        const invoiceBottom = PH - PBOTTOM - CELL_PAD;
+        const drawInvoiceFooter = () => {
+          fillRect(doc, 0, PH - PBOTTOM, PW, PBOTTOM, DKROW);
+          drawCenter(doc, 'Canvas Guy Limited  |  Thank you for your business', PW / 2, PH - PBOTTOM + 5 * MM,
+            { size: 7, color: WHITE, font: 'Helvetica-Bold' });
+        };
+        const nextInvoicePage = () => { drawInvoiceFooter(); doc.addPage(); return PM; };
+        const reserveInvoice = (at, h) => at + h > invoiceBottom ? nextInvoicePage() : at;
         const col1x = PM; const col2x = PW / 2 + 5 * MM;
         const billRows = [
           ['Bill To:',    customer.name || order.client || '—'],
@@ -2701,34 +2714,33 @@ function buildReportPDF(data) {
           ['Due Date:',   fmtDate(order.payment_due_date)],
         ];
         for (let i = 0; i < billRows.length; i++) {
-          const ry = y + i * 5.5 * MM;
-          doc.font('Helvetica-Bold').fontSize(7).fillColor(DGRAY).text(billRows[i][0], col1x, ry, { lineBreak: false });
-          doc.font('Helvetica').fontSize(7).fillColor(DGRAY).text(billRows[i][1], col1x + 22 * MM, ry, { lineBreak: false });
-          doc.font('Helvetica-Bold').fontSize(7).fillColor(DGRAY).text(refRows[i][0], col2x, ry, { lineBreak: false });
-          doc.font('Helvetica').fontSize(7).fillColor(DGRAY).text(refRows[i][1], col2x + 28 * MM, ry, { lineBreak: false });
+          y = flowRow(doc, y, [
+            measureText(doc, billRows[i][0], col1x, 22 * MM, { font: 'Helvetica-Bold' }),
+            measureText(doc, billRows[i][1], col1x + 22 * MM, col2x - col1x - 26 * MM),
+            measureText(doc, refRows[i][0], col2x, 28 * MM, { font: 'Helvetica-Bold' }),
+            measureText(doc, refRows[i][1], col2x + 28 * MM, PW - PM - col2x - 28 * MM),
+          ], { minHeight: 5.5 * MM, bottom: invoiceBottom, freshY: PM, nextPage: nextInvoicePage, background() {} });
         }
-        y += 30 * MM;
+        y += 5 * MM;
 
         // Items table — same columns as quotation
-        const INV_COLS = [
-          { label: '#',           x: PM,              w: 8  * MM, centre: true },
-          { label: 'Description', x: PM + 8 * MM,    w: 70 * MM },
-          { label: 'Type',        x: PM + 78 * MM,   w: 18 * MM },
-          { label: 'Qty',         x: PM + 96 * MM,   w: 12 * MM, right: true },
-          { label: 'Unit Price',  x: PM + 108 * MM,  w: 26 * MM, right: true },
-          { label: 'Net',         x: PM + 134 * MM,  w: 24 * MM, right: true },
-          { label: 'VAT',         x: PM + 158 * MM,  w: 22 * MM, right: true },
-          { label: 'Gross (KES)', x: PM + 180 * MM,  w: PCW - 180 * MM, right: true },
-        ];
-
-        fillRect(doc, PM, y, PCW, HDR_H, DKROW);
-        for (const col of INV_COLS) {
-          const opts = { font: 'Helvetica-Bold', size: 6.5, color: WHITE };
-          if (col.centre) drawCenter(doc, col.label, col.x + col.w / 2, y + 1.8 * MM, opts);
-          else if (col.right) drawRight(doc, col.label, col.x + col.w, y + 1.8 * MM, opts);
-          else drawLeft(doc, col.label, col.x, y + 1.8 * MM, opts);
+        let invX = PM;
+        const invCols = [
+          ['#', 4, 'center'], ['Description', 34], ['Type', 11], ['Qty', 6, 'right'],
+          ['Unit Price', 12, 'right'], ['Net', 10, 'right'], ['VAT', 10, 'right'], ['Gross (KES)', 13, 'right'],
+        ].map(([label, pct, align]) => {
+          const w = PCW * pct / 100;
+          const col = { label, x: invX + CELL_PAD, width: w - 2 * CELL_PAD, align };
+          invX += w;
+          return col;
+        });
+        function invoiceItemsHeader(at) {
+          fillRect(doc, PM, at, PCW, HDR_H, DKROW);
+          for (const col of invCols) paintText(doc, measureText(doc, col.label, col.x, col.width,
+            { align: col.align, font: 'Helvetica-Bold', size: 6.5, color: WHITE }), at + CELL_PAD);
+          return at + HDR_H;
         }
-        y += HDR_H;
+        y = invoiceItemsHeader(reserveInvoice(y, HDR_H + ROW_H));
 
         for (let idx = 0; idx < items.length; idx++) {
           const item = items[idx];
@@ -2740,33 +2752,21 @@ function buildReportPDF(data) {
             item.wood_type,
           ].filter(Boolean);
           const specLine  = specParts.join('  ·  ');
-          const hasSpec   = specLine.length > 0;
-          const rowH      = hasSpec ? ROW_H + 4.5 * MM : ROW_H;
           const bg        = idx % 2 === 0 ? WHITE : LGRAY;
-
-          fillRect(doc, PM, y, PCW, rowH, bg);
-
-          // Main line
-          drawCenter(doc, idx + 1, PM + 4 * MM, y + 1.5 * MM);
-          drawLeft(doc, item.description || '—', PM + 8 * MM, y + 1.5 * MM, { maxW: 70 * MM });
-          drawLeft(doc, item.line_type || 'product', PM + 78 * MM, y + 1.5 * MM, { size: 6 });
-          drawRight(doc, item.quantity,                                          PM + 108 * MM, y + 1.5 * MM);
-          drawRight(doc, fmtKes(item.unit_price),                               PM + 134 * MM, y + 1.5 * MM);
-          drawRight(doc, fmtKes(item.net_amount   ?? (item.quantity * item.unit_price)), PM + 158 * MM, y + 1.5 * MM);
-          drawRight(doc, fmtKes(item.vat_amount),                               PM + 180 * MM, y + 1.5 * MM);
-          drawRight(doc, fmtKes(item.gross_amount ?? item.unit_price * item.quantity),   PM + PCW,      y + 1.5 * MM, { font: 'Helvetica-Bold' });
-
-          // Spec sub-line
-          if (hasSpec) {
-            doc.font('Helvetica').fontSize(6).fillColor('#999999')
-               .text(specLine, PM + 8 * MM, y + ROW_H - 0.5 * MM, { lineBreak: false });
-          }
-
-          y += rowH;
+          const values = [idx + 1, [item.description || '—', specLine].filter(Boolean).join('\n'),
+            item.line_type || 'product', item.quantity, fmtKes(item.unit_price),
+            fmtKes(item.net_amount ?? (item.quantity * item.unit_price)), fmtKes(item.vat_amount),
+            fmtKes(item.gross_amount ?? item.unit_price * item.quantity)];
+          const cells = invCols.map((col, j) => measureText(doc, values[j], col.x, col.width,
+            { align: col.align, size: 6.5, font: j === 7 ? 'Helvetica-Bold' : 'Helvetica' }));
+          y = flowRow(doc, y, cells, { minHeight: ROW_H, bottom: invoiceBottom, freshY: PM + HDR_H,
+            nextPage: () => invoiceItemsHeader(nextInvoicePage()),
+            background: (at, h) => fillRect(doc, PM, at, PCW, h, bg),
+          });
         }
 
         // Totals
-        y += 4 * MM;
+        y = reserveInvoice(y + 4 * MM, 19 * MM);
         const totBox = PW - PM - 80 * MM;
         const totW   = 80 * MM;
         const trows = [
@@ -2788,27 +2788,34 @@ function buildReportPDF(data) {
 
         // Payments received
         if (payments.length > 0) {
-          y += 4 * MM;
-          doc.font('Helvetica-Bold').fontSize(7.5).fillColor(DGRAY).text('Payments Received', PM, y, { lineBreak: false });
-          y += 5 * MM;
+          const paymentsHeading = at => {
+            drawLeft(doc, 'Payments Received', PM, at, { size: 7.5, font: 'Helvetica-Bold', color: CORAL });
+            return at + 5 * MM;
+          };
+          y = paymentsHeading(reserveInvoice(y + 4 * MM, 12 * MM));
           for (const p of payments) {
-            fillRect(doc, PM, y, PCW, 5.5 * MM, LGRAY);
-            drawLeft(doc, fmtDate(p.payment_date), PM, y + 1.2 * MM, { size: 6.5 });
-            drawLeft(doc, p.description || 'Payment', PM + 30 * MM, y + 1.2 * MM, { size: 6.5 });
-            drawRight(doc, `KES ${fmtKes(p.amount)}`, PM + PCW, y + 1.2 * MM, { size: 6.5, font: 'Helvetica-Bold' });
-            y += 5.5 * MM;
+            y = flowRow(doc, y, [
+              measureText(doc, fmtDate(p.payment_date), PM + CELL_PAD, 26 * MM),
+              measureText(doc, p.description || 'Payment', PM + 30 * MM, PCW - 65 * MM - CELL_PAD),
+              measureText(doc, `KES ${fmtKes(p.amount)}`, PM + PCW - 35 * MM, 35 * MM - CELL_PAD,
+                { font: 'Helvetica-Bold', align: 'right' }),
+            ], { minHeight: 5.5 * MM, bottom: invoiceBottom, freshY: PM + 5 * MM,
+              nextPage: () => paymentsHeading(nextInvoicePage()),
+              background: (at, h) => fillRect(doc, PM, at, PCW, h, LGRAY),
+            });
           }
-          y += 3 * MM;
+          y = reserveInvoice(y + 3 * MM, 6 * MM);
           fillRect(doc, totBox, y, totW, 6 * MM, balance > 0 ? '#FFF3E0' : '#E8F5E9');
           const balColor = balance > 0 ? '#E65100' : '#2E7D32';
           drawLeft(doc, balance > 0 ? 'BALANCE DUE' : 'PAID IN FULL', totBox + 2 * MM, y + 1.5 * MM,
             { size: 8, font: 'Helvetica-Bold', color: balColor });
           drawRight(doc, `KES ${fmtKes(Math.abs(balance))}`, totBox + totW, y + 1.5 * MM,
             { size: 8, font: 'Helvetica-Bold', color: balColor });
+          y += 6 * MM;
         }
 
         // Payment details box
-        y += 14 * MM;
+        y = reserveInvoice(y + 8 * MM, 18 * MM);
         fillRect(doc, PM, y, PCW, 3 * MM, MGRAY);
         doc.font('Helvetica-Bold').fontSize(7).fillColor(DGRAY)
            .text('Payment Details', PM + 2 * MM, y + 0.5 * MM, { lineBreak: false });
@@ -2823,9 +2830,7 @@ function buildReportPDF(data) {
         }
 
         // Footer
-        fillRect(doc, 0, PH - PBOTTOM, PW, PBOTTOM, DKROW);
-        drawCenter(doc, 'Canvas Guy Limited  |  Thank you for your business', PW / 2, PH - PBOTTOM + 5 * MM,
-          { size: 7, color: WHITE, font: 'Helvetica-Bold' });
+        drawInvoiceFooter();
 
         doc.end();
         return;
@@ -2855,9 +2860,9 @@ function buildReportPDF(data) {
         portDoc.on('error', reject);
 
         // ── Layout constants ──────────────────────────────────────────────────
-        const pPM  = 14 * MM;
-        const pPW  = 210 * MM;
-        const pPH  = 297 * MM;
+        const pPM  = PORTRAIT_MARGIN;
+        const pPW  = PW;
+        const pPH  = PH;
         const pCW  = pPW - pPM * 2;
         const FOOTER_H = 8 * MM;
         const SAFE = pPH - FOOTER_H - 8 * MM;
@@ -2871,9 +2876,9 @@ function buildReportPDF(data) {
           portDoc.moveTo(x1, y1).lineTo(x2, y2).lineWidth(lw).strokeColor(color).stroke();
         }
         function pText(text, x, y, opts = {}) {
-          const { font = 'Helvetica', size = 7, color = DGRAY, maxW } = opts;
+          const { font = 'Helvetica', size = 7, color = DGRAY } = opts;
           portDoc.font(font).fontSize(size).fillColor(color)
-                 .text(String(text ?? ''), x, y, { lineBreak: false, ...(maxW ? { width: maxW } : {}) });
+                 .text(String(text ?? ''), x, y, { lineBreak: false });
         }
         function pLeft(text, x, y, opts = {})  { pText(text, x, y, opts); }
         function pRight(text, rx, y, opts = {}) {
@@ -2914,20 +2919,19 @@ function buildReportPDF(data) {
 
         // Page-break guard
         function guard(y, needed) {
-          if (y + needed > SAFE) {
-            drawFooter();
-            portDoc.addPage();
-            return pPM;
-          }
-          return y;
+          return y + needed > SAFE ? nextPage() : y;
         }
+        function nextPage() { drawFooter(); portDoc.addPage(); return pPM; }
 
         // Thin coral line footer
         function drawFooter() {
           pLine(pPM, pPH - FOOTER_H, pPM + pCW, pPH - FOOTER_H, CORAL, 1);
           pLeft('Canvas Guy Limited  |  Ruiru, Kiambu County, Kenya',
             pPM, pPH - FOOTER_H + 2 * MM, { size: 6, color: '#777777' });
-          pRight(invoice.invoice_number || invoice.order_num || '',
+          const ref = invoice.invoice_number || invoice.order_num || '';
+          const footerW = pCW / 2 - CELL_PAD;
+          portDoc.font('Helvetica').fontSize(6);
+          pRight(portDoc.widthOfString(ref) <= footerW ? ref : 'Invoice',
             pPM + pCW, pPH - FOOTER_H + 2 * MM, { size: 6, color: '#777777' });
         }
 
@@ -2935,31 +2939,8 @@ function buildReportPDF(data) {
         // PAGE 1 — HEADER
         // White logo block (left) + coral company strip (right of logo)
         // ══════════════════════════════════════════════════════════════════════
-        const HDR_H = 26 * MM;
-        const LOGO_W = 52 * MM;
-
-        // White background for the whole header area
-        pFill(0, 0, pPW, HDR_H, WHITE);
-        // Coral strip from logo edge to right
-        pFill(LOGO_W + pPM, 0, pPW - LOGO_W - pPM, HDR_H, CORAL);
-
-        // Logo
-        if (HAS_LOGO) portDoc.image(LOGO_PATH, pPM, 3 * MM, { height: 20 * MM, fit: [LOGO_W, 20 * MM] });
-
-        // Company name & tagline inside coral strip
-        const coralX = LOGO_W + pPM + 4 * MM;
-        pLeft('CANVAS GUY LIMITED', coralX, 5 * MM, { font: 'Helvetica-Bold', size: 14, color: WHITE });
-        pLeft('Furniture & Interiors', coralX, 13 * MM, { size: 8, color: 'rgba(255,255,255,0.85)' });
-
-        // INVOICE label + number — top right
-        pRight('INVOICE', pPM + pCW, 5 * MM, { font: 'Helvetica-Bold', size: 18, color: WHITE });
-        pRight(invoice.invoice_number || 'PENDING', pPM + pCW, 16.5 * MM,
-          { font: 'Helvetica-Bold', size: 9, color: WHITE });
-
         // ── Navy info bar ─────────────────────────────────────────────────────
-        const INFO_Y = HDR_H;
-        const INFO_H = 8 * MM;
-        pFill(0, INFO_Y, pPW, INFO_H, NAVY);
+        const INFO_Y = drawInvoiceMasthead(portDoc, pPM, invoice.invoice_number || 'PENDING');
         const infoItems = [
           { label: 'INVOICE #', value: invoice.invoice_number || '—' },
           { label: 'ORDER #',   value: invoice.order_num || '—' },
@@ -2967,18 +2948,21 @@ function buildReportPDF(data) {
           { label: 'DUE DATE',  value: fmtDate(invoice.payment_due_date) },
         ];
         const infoSlotW = pCW / infoItems.length;
+        const infoValues = infoItems.map(({ value }, i) => measureText(portDoc, value, pPM + i * infoSlotW + 2 * MM,
+          infoSlotW - 4 * MM, { size: 7.5, color: WHITE, font: 'Helvetica-Bold' }));
+        const INFO_H = Math.max(8 * MM, 4.2 * MM + CELL_PAD + LINE_H * Math.max(...infoValues.map(b => b.lines.length)));
+        pFill(0, INFO_Y, pPW, INFO_H, NAVY);
         for (let i = 0; i < infoItems.length; i++) {
           const ix = pPM + i * infoSlotW;
           // Divider between slots
           if (i > 0) {
             portDoc.moveTo(pPM + i * infoSlotW - 0.5, INFO_Y + 1.5 * MM)
                    .lineTo(pPM + i * infoSlotW - 0.5, INFO_Y + INFO_H - 1.5 * MM)
-                   .lineWidth(0.3).strokeColor('rgba(255,255,255,0.2)').stroke();
+                   .lineWidth(0.3).strokeColor('#62728A').stroke();
           }
           pLeft(infoItems[i].label, ix + 2 * MM, INFO_Y + 1.5 * MM,
-            { size: 5.5, color: 'rgba(255,255,255,0.55)', font: 'Helvetica-Bold' });
-          pLeft(infoItems[i].value, ix + 2 * MM, INFO_Y + 4.2 * MM,
-            { size: 7.5, color: WHITE, font: 'Helvetica-Bold' });
+            { size: 5.5, color: WHITE, font: 'Helvetica-Bold' });
+          paintText(portDoc, infoValues[i], INFO_Y + 4.2 * MM);
         }
 
         let y = INFO_Y + INFO_H + 8 * MM;
@@ -2999,12 +2983,6 @@ function buildReportPDF(data) {
           [customer.phone || null, false],
           [customer.kra_pin ? `KRA PIN: ${customer.kra_pin}` : null, false],
         ];
-        let billY = y;
-        for (const [val, bold] of billLines) {
-          if (!val) continue;
-          pLeft(val, pPM, billY, { size: bold ? 8.5 : 7, font: bold ? 'Helvetica-Bold' : 'Helvetica', color: DGRAY });
-          billY += bold ? 5.5 * MM : 4.5 * MM;
-        }
 
         // Right — INVOICE DETAILS
         const detailStartY = y - 6 * MM;
@@ -3020,15 +2998,20 @@ function buildReportPDF(data) {
                         : vatBreakdown?.pricing_mode === 'vat_inclusive' ? 'VAT Inclusive' : 'No VAT'],
           ['Due Date',    fmtDate(invoice.payment_due_date)],
         ];
-        let detailY = detailStartY + 6 * MM;
         const LBL_W = 22 * MM;
-        for (const [lbl, val] of detailRows) {
-          pLeft(lbl, COL2X, detailY, { size: 6.5, color: '#777777' });
-          pLeft(val, COL2X + LBL_W, detailY, { size: 7, font: 'Helvetica-Bold', color: DGRAY });
-          detailY += 5 * MM;
+        const billValues = billLines.filter(([val]) => val);
+        for (let i = 0; i < detailRows.length; i++) {
+          const [lbl, val] = detailRows[i];
+          const [bill, bold] = billValues[i] || [];
+          y = flowRow(portDoc, y, [
+            measureText(portDoc, bill, pPM, COL2X - pPM - 6 * MM,
+              { size: bold ? 8.5 : 7, font: bold ? 'Helvetica-Bold' : 'Helvetica' }),
+            measureText(portDoc, lbl, COL2X, LBL_W, { size: 6.5, color: '#777777' }),
+            measureText(portDoc, val, COL2X + LBL_W, COL2W - LBL_W, { font: 'Helvetica-Bold' }),
+          ], { minHeight: 5 * MM, bottom: SAFE, freshY: pPM, nextPage, background() {}, top: 2, bottomPad: 3 });
         }
 
-        y = Math.max(billY, detailY) + 6 * MM;
+        y += 6 * MM;
         pLine(pPM, y - 3 * MM, pPM + pCW, y - 3 * MM, MGRAY);
 
         // ══════════════════════════════════════════════════════════════════════
@@ -3071,38 +3054,21 @@ function buildReportPDF(data) {
             item.wood_type,
           ].filter(Boolean).join('  ·  ');
 
-          // ── Dynamic row height based on actual description text ────────────
-          portDoc.font('Helvetica').fontSize(7);
-          const descTextH = portDoc.heightOfString(String(item.description || '—'), { width: IC.desc.maxW });
-          const PAD   = 3 * MM;   // top + bottom breathing room
-          const specH = spec ? 4 * MM : 0;
-          const rowH  = Math.max(descTextH + PAD + specH, spec ? 10 * MM : 6 * MM);
-
-          y = guard(y, rowH);
-          if (y === pPM) y = ITEM_HDR(y);
-          pFill(pPM, y, pCW, rowH, idx % 2 === 0 ? WHITE : LGRAY);
-
-          pCenter(idx + 1, IC.num.cx, y + 1.5 * MM, { size: 7 });
-
-          // Description — allow PDFKit to wrap within the column width
-          portDoc.font('Helvetica').fontSize(7).fillColor(DGRAY)
-                 .text(String(item.description || '—'), IC.desc.x, y + 1.5 * MM,
-                       { width: IC.desc.maxW, lineBreak: false });
-
-          pRight(String(item.quantity ?? '—'),     IC.qty.rx,  y + 1.5 * MM, { size: 7 });
-          pRight(`KES ${fmtKes(item.unit_price)}`, IC.unit.rx, y + 1.5 * MM, { size: 7 });
-          pRight(`KES ${fmtKes(item.net_amount)}`, IC.net.rx,  y + 1.5 * MM, { size: 7 });
-          pRight(`KES ${fmtKes(item.vat_amount)}`, IC.vat.rx,  y + 1.5 * MM, { size: 7 });
-          pRight(`KES ${fmtKes(item.gross_amount)}`, IC.gross.rx, y + 1.5 * MM,
-                 { size: 7.5, font: 'Helvetica-Bold' });
-
-          // Spec line positioned below the wrapped description text
-          if (spec) {
-            const specY = y + 1.5 * MM + descTextH + 0.5 * MM;
-            portDoc.font('Helvetica').fontSize(6).fillColor('#999999')
-                   .text(spec, IC.desc.x, specY, { lineBreak: false });
-          }
-          y += rowH;
+          const rightCell = (value, left, right, opts) => measureText(portDoc, value, left + CELL_PAD,
+            right - left - CELL_PAD, { align: 'right', ...opts });
+          const cells = [
+            measureText(portDoc, idx + 1, pPM, 9 * MM, { align: 'center' }),
+            measureText(portDoc, [item.description || '—', spec].filter(Boolean).join('\n'), IC.desc.x, IC.desc.maxW),
+            rightCell(item.quantity ?? '—', IC.desc.x + IC.desc.maxW, IC.qty.rx),
+            rightCell(`KES ${fmtKes(item.unit_price)}`, IC.qty.rx, IC.unit.rx),
+            rightCell(`KES ${fmtKes(item.net_amount)}`, IC.unit.rx, IC.net.rx),
+            rightCell(`KES ${fmtKes(item.vat_amount)}`, IC.net.rx, IC.vat.rx),
+            rightCell(`KES ${fmtKes(item.gross_amount)}`, IC.vat.rx, IC.gross.rx, { font: 'Helvetica-Bold', size: 7.5 }),
+          ];
+          y = flowRow(portDoc, y, cells, { minHeight: 6 * MM, bottom: SAFE, freshY: pPM + 5.5 * MM,
+            nextPage: () => ITEM_HDR(nextPage()),
+            background: (at, h) => pFill(pPM, at, pCW, h, idx % 2 === 0 ? WHITE : LGRAY),
+          });
         }
         y += 2 * MM;
 
@@ -3142,11 +3108,9 @@ function buildReportPDF(data) {
           const cx = pPM + i * (CARD_W + CARD_GAP);
           const { label, value, bg, tx } = cards[i];
           pFill(cx, y, CARD_W, CARD_H, bg);
-          // Subtle top stripe for depth
-          pFill(cx, y, CARD_W, 1.5, 'rgba(255,255,255,0.12)');
           // Label — upper area of card
           pCenter(label, cx + CARD_W / 2, y + 3 * MM,
-            { size: 6.5, color: 'rgba(255,255,255,0.7)', font: 'Helvetica-Bold' });
+            { size: 6.5, color: WHITE, font: 'Helvetica-Bold' });
           // Value — lower area, larger for Balance Due
           pCenter(value, cx + CARD_W / 2, y + 9 * MM,
             { size: i === 2 ? 12 : 10.5, color: tx, font: 'Helvetica-Bold' });
@@ -3172,29 +3136,24 @@ function buildReportPDF(data) {
           y = PMT_HDR(y);
 
           for (const [idx, p] of paymentHistory.entries()) {
-            y = guard(y, 6 * MM);
-            if (y === pPM) y = PMT_HDR(y);
-            pFill(pPM, y, pCW, 6 * MM, idx % 2 === 0 ? WHITE : LGRAY);
             const dim = p.is_reversed ? '#AAAAAA' : DGRAY;
-            pLeft(fmtDate(p.payment_date), pPM + 1 * MM, y + 1.5 * MM, { size: 7, color: dim });
-            pLeft(
-              (p.description || 'Payment') + (p.is_reversed ? '  [Reversed]' : ''),
-              pPM + 25 * MM, y + 1.5 * MM,
-              { size: 7, color: dim, maxW: pCW - 70 * MM }
-            );
-            pRight(
-              `KES ${fmtKes(p.amount)}`,
-              pPM + pCW - 35 * MM, y + 1.5 * MM,
-              { size: 7, color: dim, font: p.is_reversed ? 'Helvetica' : 'Helvetica-Bold' }
-            );
+            const amountW = 32 * MM;
+            const amountX = pPM + pCW - 35 * MM - amountW;
+            const cells = [
+              measureText(portDoc, fmtDate(p.payment_date), pPM + 1 * MM, 23 * MM, { color: dim }),
+              measureText(portDoc, (p.description || 'Payment') + (p.is_reversed ? '\n[Reversed]' : ''),
+                pPM + 25 * MM, amountX - pPM - 25 * MM - CELL_PAD, { color: dim }),
+              measureText(portDoc, `KES ${fmtKes(p.amount)}`, amountX, amountW,
+                { align: 'right', color: dim, font: p.is_reversed ? 'Helvetica' : 'Helvetica-Bold' }),
+            ];
             if (!p.is_reversed && p.running_balance != null) {
-              pRight(
-                `KES ${fmtKes(p.running_balance)}`,
-                pPM + pCW, y + 1.5 * MM,
-                { size: 7, font: 'Helvetica-Bold', color: p.running_balance > 0.5 ? RED : GREEN }
-              );
+              cells.push(measureText(portDoc, `KES ${fmtKes(p.running_balance)}`, pPM + pCW - amountW, amountW,
+                { align: 'right', font: 'Helvetica-Bold', color: p.running_balance > 0.5 ? RED : GREEN }));
             }
-            y += 6 * MM;
+            y = flowRow(portDoc, y, cells, { minHeight: 6 * MM, bottom: SAFE, freshY: pPM + 5.5 * MM,
+              nextPage: () => PMT_HDR(nextPage()),
+              background: (at, h) => pFill(pPM, at, pCW, h, idx % 2 === 0 ? WHITE : LGRAY),
+            });
           }
           y += 6 * MM;
         }
@@ -3202,7 +3161,7 @@ function buildReportPDF(data) {
         // ══════════════════════════════════════════════════════════════════════
         // PAYMENT INSTRUCTIONS — two cards: M-PESA (left) | Bank Transfer (right)
         // ══════════════════════════════════════════════════════════════════════
-        const PI_NEEDED = 52 * MM;
+        const PI_NEEDED = 56 * MM;
         y = guard(y, PI_NEEDED);
         y = secHeading('Payment Instructions', y);
         y += 2 * MM;
@@ -3367,10 +3326,11 @@ function buildReportPDF(data) {
             ['Original quoted total', `KES ${fmtKes(qProv.original_total)}`],
             ['Current order total',   `KES ${fmtKes(qProv.current_total)}`],
           ]) {
-            y = guard(y, 5.5 * MM);
-            pLeft(lbl, pPM + 1 * MM, y + 1.2 * MM, { size: 7, color: DGRAY });
-            pRight(val, pPM + pCW,   y + 1.2 * MM, { size: 7, font: 'Helvetica-Bold' });
-            y += 5.5 * MM;
+            y = flowRow(portDoc, y, [
+              measureText(portDoc, lbl, pPM + 1 * MM, 55 * MM),
+              measureText(portDoc, val, pPM + 60 * MM, pCW - 60 * MM,
+                { font: 'Helvetica-Bold', align: 'right' }),
+            ], { minHeight: 5.5 * MM, bottom: SAFE, freshY: pPM, nextPage, background() {} });
           }
           y += 4 * MM;
         }
@@ -3432,18 +3392,19 @@ function buildReportPDF(data) {
           y = QH_HDR(y);
 
           for (const [idx, rev] of quoteHistory.entries()) {
-            y = guard(y, 5.5 * MM);
-            if (y === pPM) y = QH_HDR(y);
-            pFill(pPM, y, pCW, 5.5 * MM, idx % 2 === 0 ? WHITE : LGRAY);
             const active = !!rev.converted_order_id;
-            pLeft(rev.quote_num || '—', pPM + 1 * MM, y + 1.2 * MM,
-              { size: 7, font: active ? 'Helvetica-Bold' : 'Helvetica', color: active ? NAVY : DGRAY });
-            pLeft(`v${rev.revision}`,   pPM + 40 * MM, y + 1.2 * MM, { size: 7 });
-            pLeft(rev.status || '—',    pPM + 55 * MM, y + 1.2 * MM, { size: 7 });
-            pLeft(fmtDate(rev.created_at), pPM + 90 * MM, y + 1.2 * MM, { size: 7 });
-            pRight(`KES ${fmtKes(rev.total)}`, pPM + pCW, y + 1.2 * MM,
-              { size: 7, font: 'Helvetica-Bold', color: active ? CORAL : DGRAY });
-            y += 5.5 * MM;
+            y = flowRow(portDoc, y, [
+              measureText(portDoc, rev.quote_num || '—', pPM + 1 * MM, 37 * MM,
+                { font: active ? 'Helvetica-Bold' : 'Helvetica', color: active ? NAVY : DGRAY }),
+              measureText(portDoc, `v${rev.revision}`, pPM + 40 * MM, 13 * MM),
+              measureText(portDoc, rev.status || '—', pPM + 55 * MM, 33 * MM),
+              measureText(portDoc, fmtDate(rev.created_at), pPM + 90 * MM, 33 * MM),
+              measureText(portDoc, `KES ${fmtKes(rev.total)}`, pPM + 125 * MM, pCW - 125 * MM,
+                { font: 'Helvetica-Bold', color: active ? CORAL : DGRAY, align: 'right' }),
+            ], { minHeight: 5.5 * MM, bottom: SAFE, freshY: pPM + 5.5 * MM,
+              nextPage: () => QH_HDR(nextPage()),
+              background: (at, h) => pFill(pPM, at, pCW, h, idx % 2 === 0 ? WHITE : LGRAY),
+            });
           }
           y += 4 * MM;
         }

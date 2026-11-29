@@ -9,17 +9,17 @@
  * Run through scripts/run_statement.js (child process) so pdfkit stays outside webpack.
  */
 const PDFDocument = require('pdfkit');
-const nodePath = require('path');
-const nodeFs = require('fs');
+const { PORTRAIT_MARGIN, LINE_H, CELL_PAD, wrapText: wrap } = require('./pdf_layout');
 
-const MM = 2.8346;
 // Matches the KNP account status sample: portrait A4, slim coral band, solid colour cards,
 // black table heads, light-grey zebra rows, black total bars.
 const CORAL = '#E8512A', WHITE = '#FFFFFF', BLACK = '#000000', GREEN_CARD = '#2E7D32';
 const ZEBRA = '#F5F5F5', SUBTOT = '#E6E6E6', TOTAL_FILL = '#111111', RULE = '#CCCCCC';
 const INK = '#181818', MUTED = '#6B7280', DGRAY = '#444444', AMBER = '#B7791F';
-const W = 595.28, H = 841.89, M = 42.5, CW = W - 2 * M, BOTTOM = 40;
+const W = 595.28, H = 841.89, M = PORTRAIT_MARGIN, CW = W - 2 * M, BOTTOM = 40;
 const HEAD_H = 21, TOT_H = 26, ROW2 = 25.5, ROW3 = 34, ROW1 = 20;
+const PAD = CELL_PAD, ROW_INSET = 7;
+const CONTINUATION_TOP = 46;
 
 const kes = n => Math.round((Number(n) || 0) * 100) / 100;
 const fmt = n => kes(n).toLocaleString('en-KE', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -39,8 +39,8 @@ function fit(doc, str, maxW, font, size) {
   return s;
 }
 // One line of text inside a cell of width w starting at x (6pt inner padding), optionally right-aligned.
-function put(doc, str, x, y, { font = 'Helvetica', size = 7, color = DGRAY, w, right = false, pad = 5.7 } = {}) {
-  const s = w ? fit(doc, str, w - 2 * pad, font, size) : String(str ?? '');
+function put(doc, str, x, y, { font = 'Helvetica', size = 7, color = DGRAY, w, right = false, pad = PAD, measured = false } = {}) {
+  const s = w && !measured ? fit(doc, str, w - 2 * pad, font, size) : String(str ?? '');
   doc.font(font).fontSize(size).fillColor(color);
   const tw = doc.widthOfString(s);
   doc.text(s, right ? x + w - pad - tw : x + pad, y, { lineBreak: false });
@@ -56,7 +56,7 @@ function compactBand(doc, title) {
   rect(doc, 0, 0, W, 26, CORAL);
   put(doc, 'CANVAS GUY LIMITED', M - 5.7, 9, { font: 'Helvetica-Bold', size: 9, color: WHITE });
   put(doc, title.toUpperCase(), W - M - 300 + 5.7, 10, { font: 'Helvetica-Bold', size: 6.8, color: WHITE, right: true, w: 300 });
-  return 26 + 20;
+  return CONTINUATION_TOP;
 }
 
 function cards(doc, y, list) {
@@ -80,18 +80,32 @@ function headRow(doc, y, cols) {
   cols.forEach(c => put(doc, c.h, c.x, y + 7, { font: 'Helvetica-Bold', size: 7, color: WHITE, right: !!c.r, w: c.w }));
   return y + HEAD_H;
 }
-// cell value: string | { l: [line1, line2, line3], bold, color } ; lines may be strings or { t, bold, color }
-function dataRow(doc, y, cols, v, i, { h = ROW2, fill } = {}) {
+// Cell value: string, { t, bold, color }, or an array of either.
+function measureRow(doc, cols, values) {
+  return cols.map(c => {
+    const raw = values[c.k];
+    const lines = (Array.isArray(raw) ? raw : [raw]).flatMap(ln => {
+      const o = ln && typeof ln === 'object' ? ln : { t: ln };
+      if (o.t == null || o.t === '') return [];
+      const font = o.bold ? 'Helvetica-Bold' : 'Helvetica';
+      const space = c.w - 2 * PAD;
+      if (c.r) {
+        // Keep an amount on one line without dropping digits.
+        doc.font(font).fontSize(7);
+        return [{ ...o, font, size: Math.min(7, 7 * space / (doc.widthOfString(String(o.t)) || space)) }];
+      }
+      return wrap(doc, o.t, space, font, 7).map(t => ({ ...o, t, font, size: 7 }));
+    });
+    return { col: c, lines };
+  });
+}
+function paintRow(doc, y, cells, i, h, fill) {
   rect(doc, M, y, CW, h, fill || (i % 2 === 0 ? ZEBRA : WHITE));
-  cols.forEach(c => {
-    const raw = v[c.k];
-    const lines = Array.isArray(raw) ? raw : [raw];
-    const n = lines.length;
-    const top = y + (h - (n * 9 - 2)) / 2 - 0.5;                      // centre the block of lines in the row
-    lines.forEach((ln, k) => {
-      const o = (ln && typeof ln === 'object') ? ln : { t: ln };
-      if (o.t === null || o.t === undefined || o.t === '') return;
-      put(doc, o.t, c.x, top + k * 9, { font: o.bold ? 'Helvetica-Bold' : 'Helvetica', size: 7, color: o.color || DGRAY, right: !!c.r, w: c.w });
+  cells.forEach(({ col: c, lines }) => {
+    const top = y + (h - (lines.length * LINE_H - 2)) / 2 - 0.5;
+    lines.forEach((o, k) => {
+      if (!o.t) return;
+      put(doc, o.t, c.x, top + k * LINE_H, { font: o.font, size: o.size, color: o.color || DGRAY, right: !!c.r, w: c.w, measured: true });
     });
   });
   return y + h;
@@ -118,24 +132,56 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
     const multi = st.companies.length > 1;
     const accountName = multi ? `${st.companies.length} companies` : st.companies[0].name;
     let y = brandBand(doc) + 9.5;
-    const ensure = (need) => { if (y + need > H - BOTTOM) { doc.addPage({ size: [W, H], margin: 0 }); y = compactBand(doc, `Account statement · ${accountName} · as at ${fmtDay(st.asAt)}`); return true; } return false; };
+    const newPage = () => {
+      doc.addPage({ size: [W, H], margin: 0 });
+      y = compactBand(doc, `Account statement · as at ${fmtDay(st.asAt)}`);
+    };
+    const ensure = (need) => { if (y + need > H - BOTTOM) { newPage(); return true; } return false; };
+
+    // Allow a row to grow; if a long paragraph exceeds a full page, carry its
+    // remaining lines over with the same stripe and a repeated column header.
+    function drawRow(cols, values, index, { h = ROW2, fill } = {}) {
+      const cells = measureRow(doc, cols, values);
+      const n = Math.max(1, ...cells.map(c => c.lines.length));
+      const rowHeight = count => Math.max(h, count * LINE_H + ROW_INSET);
+      const freshCapacity = H - BOTTOM - CONTINUATION_TOP - HEAD_H;
+      if (rowHeight(n) <= freshCapacity && ensure(rowHeight(n))) y = headRow(doc, y, cols);
+      for (let start = 0; start < n;) {
+        if (ensure(rowHeight(1))) y = headRow(doc, y, cols);
+        const available = Math.floor((H - BOTTOM - y - ROW_INSET) / LINE_H);
+        const count = Math.min(n - start, available);
+        const fragment = cells.map(c => ({ ...c, lines: c.lines.slice(start, start + count) }));
+        y = paintRow(doc, y, fragment, index, rowHeight(count), fill);
+        start += count;
+        if (start < n) { newPage(); y = headRow(doc, y, cols); }
+      }
+    }
+
+    function headerLines(value, width, { font = 'Helvetica', size = 7.5, color = DGRAY, step = 10 } = {}) {
+      for (const line of wrap(doc, value, width, font, size)) {
+        ensure(step);
+        put(doc, line, M, y, { font, size, color, pad: 0, measured: true });
+        y += step;
+      }
+    }
 
     // Title block
-    doc.font('Helvetica-Bold').fontSize(12).fillColor(BLACK).text(`ACCOUNT STATEMENT: ${accountName.toUpperCase()}`, M, y, { lineBreak: false });
-    put(doc, `As at ${fmtDay(st.asAt)}`, W - M - 160 + 5.7, y + 2.5, { size: 8, color: INK, right: true, w: 160 });
-    y += 16.5;
+    const cutoff = `As at ${fmtDay(st.asAt)}`;
+    const dateW = doc.font('Helvetica').fontSize(8).widthOfString(cutoff);
+    put(doc, cutoff, W - M - dateW, y + 2.5, { size: 8, color: INK, right: true, w: dateW, pad: 0, measured: true });
+    headerLines(`ACCOUNT STATEMENT: ${accountName.toUpperCase()}`, CW - dateW - 14, { font: 'Helvetica-Bold', size: 12, color: BLACK, step: 14 });
+    y += 2.5;
     if (multi) {
-      doc.font('Helvetica').fontSize(7.5).fillColor(DGRAY);
-      const list = `Companies: ${st.companies.map(c => c.name).join('  ·  ')}`;
-      const h = doc.heightOfString(list, { width: CW });
-      doc.text(list, M, y, { width: CW }); y += h + 2.5;
+      headerLines(`Companies: ${st.companies.map(c => c.name).join('  ·  ')}`, CW);
+      y += 2.5;
     }
-    doc.font('Helvetica').fontSize(7.5).fillColor(DGRAY).text(`Scope: ${st.scopeLabel}. Generated ${fmtDay(generatedOn)}${generatedBy ? ` by ${generatedBy}` : ''}.`, M, y, { lineBreak: false });
-    y += 12;
+    headerLines(`Scope: ${st.scopeLabel}. Generated ${fmtDay(generatedOn)}${generatedBy ? ` by ${generatedBy}` : ''}.`, CW);
+    y += 2;
     doc.save().moveTo(M, y).lineTo(W - M, y).lineWidth(0.5).stroke(RULE).restore();
     y += 17;
 
     // Summary cards
+    ensure(55);
     const t = st.totals;
     y = cards(doc, y, [
       { label: `Billed (${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'})`, value: `KES ${fmt(t.billed)}`, fill: BLACK },
@@ -151,7 +197,7 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       const CA = st.ageing.map((a, i) => ({ k: a.key, h: a.label, x: M + i * cw, w: cw, r: true }));
       y = headRow(doc, y, CA);
       const row = {}; st.ageing.forEach(a => { row[a.key] = { t: fmt(a.amount), bold: a.amount > 0 }; });
-      y = dataRow(doc, y, CA, row, 1, { h: ROW1 });
+      drawRow(CA, row, 1, { h: ROW1 });
       y += 20;
     }
 
@@ -170,10 +216,9 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       const ob = st.openingBalances.find(o => o.customerId === c.id);
       if (!rows.length && !ob) continue;
       for (const i of rows) {
-        if (ensure(rowH + 2)) y = headRow(doc, y, C1);
         const scopeLines = [i.scope || `Issued ${fmtDay(i.issued)}`, i.scope ? `Issued ${fmtDay(i.issued)}` : ''];
         if (multi) scopeLines.unshift({ t: c.name, bold: true, color: INK });
-        y = dataRow(doc, y, C1, {
+        drawRow(C1, {
           inv: [i.invoice_number, i.order_num].filter(Boolean),
           scope: scopeLines.filter(l => (l && l.t !== undefined ? l.t : l)),
           terms: [i.terms || '—', i.due ? `due ${fmtDay(i.due)}` : 'no due date'],
@@ -182,16 +227,14 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
         }, idx++, { h: rowH });
       }
       if (ob) {
-        if (ensure(rowH + 2)) y = headRow(doc, y, C1);
-        y = dataRow(doc, y, C1, {
+        drawRow(C1, {
           inv: ['Opening balance'], scope: multi ? [{ t: c.name, bold: true, color: INK }, 'Brought forward from before the tracker'] : ['Brought forward from before the tracker'],
           terms: [ob.date ? fmtDay(ob.date) : ''], balance: { t: fmt(ob.amount), bold: true },
         }, idx++, { h: rowH });
       }
       if (multi) {
-        if (ensure(TOT_H + 2)) y = headRow(doc, y, C1);
-        y = dataRow(doc, y, C1, {
-          inv: [{ t: `Subtotal: ${c.name}`, bold: true, color: INK }], billed: { t: fmt(c.billed), bold: true, color: INK }, settled: { t: fmt(c.settled), bold: true, color: INK }, balance: { t: fmt(c.outstanding), bold: true, color: INK },
+        drawRow(C1, {
+          inv: [{ t: 'Subtotal', bold: true, color: INK }], scope: { t: c.name, bold: true, color: INK }, billed: { t: fmt(c.billed), bold: true, color: INK }, settled: { t: fmt(c.settled), bold: true, color: INK }, balance: { t: fmt(c.outstanding), bold: true, color: INK },
         }, 0, { h: ROW1 + 2, fill: SUBTOT });
       }
     }
@@ -224,11 +267,10 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       y = headRow(doc, y, C2);
       const ph = multi ? ROW2 : ROW1 + 1;
       st.payments.forEach((p, i) => {
-        if (ensure(ph + 2)) y = headRow(doc, y, C2);
-        y = dataRow(doc, y, C2, {
+        drawRow(C2, {
           date: fmtDay(p.date),
           inv: multi ? [p.invoice_number, { t: p.company, bold: true, color: INK }] : [p.invoice_number],
-          ref: `${p.reference || ''}${p.reversedAfterCutoff ? ' (reversed after this date)' : ''}`,
+          ref: [p.reference, p.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null],
           method: p.method, amount: { t: fmt(p.amount), bold: true },
         }, i, { h: ph });
       });
@@ -243,8 +285,7 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       const C3 = layout([{ k: 'date', h: 'Date', w: 66 }, { k: 'inv', h: 'Order', w: 100 }, { k: 'ref', h: 'Reference', w: 196 }, { k: 'method', h: 'Method', w: 72 }, { k: 'amount', h: 'Amount (KES)', w: CW - 66 - 100 - 196 - 72, r: true }]);
       y = headRow(doc, y, C3);
       st.unappliedReceipts.forEach((p, i) => {
-        if (ensure(ROW2 + 2)) y = headRow(doc, y, C3);
-        y = dataRow(doc, y, C3, {
+        drawRow(C3, {
           date: fmtDay(p.date), inv: multi ? [p.order_num, { t: p.company, bold: true, color: INK }] : [p.order_num], ref: p.reference || '', method: p.method, amount: { t: fmt(p.amount), bold: true },
         }, i, { h: multi ? ROW2 : ROW1 + 1 });
       });
@@ -270,7 +311,8 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       doc.switchToPage(p);
       const fy = H - 28;
       doc.save().moveTo(M, fy - 6).lineTo(W - M, fy - 6).lineWidth(0.4).stroke(RULE).restore();
-      put(doc, `Account statement as at ${fmtDay(st.asAt)}  ·  ${st.companies.map(c => c.name).join(', ')}`, M - 5.7, fy, { size: 6, color: MUTED, w: CW - 90 });
+      const footerScope = multi ? `  ·  ${accountName}` : '';
+      put(doc, `Account statement as at ${fmtDay(st.asAt)}${footerScope}`, M - 5.7, fy, { size: 6, color: MUTED, w: CW - 90 });
       put(doc, `Page ${p + 1} of ${range.count}`, W - M - 90 + 5.7, fy, { size: 6, color: MUTED, right: true, w: 90 });
     }
     doc.end();
