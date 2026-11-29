@@ -18,12 +18,13 @@ export async function GET(request) {
     const authError = requireRole(user, role, STATEMENT_ROLES);
     if (authError) return authError;
 
-    const st = await buildStatementForRequest(serviceClient, new URL(request.url).searchParams, nairobiToday());
+    const st = await buildStatementForRequest(serviceClient, new URL(request.url).searchParams, nairobiToday(), { exporting: true });
     const safe = st.companies.length === 1 ? st.companies[0].name.replace(/[^a-zA-Z0-9]+/g, '_') : `${st.companies.length}_companies`;
     return new NextResponse('﻿' + statementToCsv(st), {
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': `attachment; filename="Account_Statement_${safe}_${st.asAt}.csv"`,
       },
     });

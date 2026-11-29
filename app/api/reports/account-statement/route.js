@@ -21,7 +21,7 @@ export async function GET(request) {
     if (authError) return authError;
 
     const statement = await buildStatementForRequest(serviceClient, new URL(request.url).searchParams, nairobiToday());
-    return NextResponse.json({ success: true, data: statement });
+    return NextResponse.json({ success: true, data: statement }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
     if (err instanceof StatementRequestError) return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     console.error('GET /api/reports/account-statement:', err);

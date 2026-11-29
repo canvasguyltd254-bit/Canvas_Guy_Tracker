@@ -9,9 +9,9 @@
 
 const FORMULA_START = /^[=+\-@\t\r]/;
 
-function cell(value) {
+export function csvCell(value, { decimals } = {}) {
   if (value === null || value === undefined) return '';
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'number') return Number.isFinite(value) ? (decimals == null ? String(value) : value.toFixed(decimals)) : '';
   let s = String(value);
   if (FORMULA_START.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -23,7 +23,7 @@ function cell(value) {
  * @returns {string} CSV text including the BOM
  */
 export function toCsv(columns, rows) {
-  const head = columns.map(c => cell(c.label)).join(',');
-  const body = (rows || []).map(r => columns.map(c => cell(r[c.key])).join(','));
+  const head = columns.map(c => csvCell(c.label)).join(',');
+  const body = (rows || []).map(r => columns.map(c => csvCell(r[c.key])).join(','));
   return `﻿${[head, ...body].join('\r\n')}\r\n`;
 }

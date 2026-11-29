@@ -18,6 +18,7 @@ export const serviceClient = new Proxy({}, { get: (_, k) => globalThis.__svc[k] 
 const routes = {
   preview: 'app/api/reports/account-statement/route.js',
   csv: 'app/api/reports/account-statement/csv/route.js',
+  pdf: 'app/api/reports/account-statement/pdf/route.js',
   groups: 'app/api/reports/statement-groups/route.js',
   groupOne: 'app/api/reports/statement-groups/[id]/route.js',
 };
@@ -46,9 +47,10 @@ const tables = {
     { id: 'o2', customer_id: B, order_num: 'ORD-2', status: 'Delivered', suspended_at: null, invoice_number: 'INV-2', invoice_issued_at: '2026-01-12T08:00:00Z', payment_terms: 'net_30', payment_due_date: '2026-02-11', total_value: 500, created_at: '2026-01-06T08:00:00Z' },
   ],
   order_payments: [{ id: 'p1', order_id: 'o1', amount: 400, description: 'M-Pesa ABC', payment_date: '2026-01-20', payment_method: 'M-Pesa', banked_date: null, reversed_at: null }],
-  order_invoice_corrections: [], order_items: [],
+  order_invoice_corrections: [], order_items: [], order_lifecycle_audit: [],
 };
 let failTable = null;
+let readError = { message: 'boom' };
 const fakeFrom = t => {
   const q = { rows: null, filt: [], _from: 0, _to: 1e9 };
   const api = {
@@ -56,7 +58,7 @@ const fakeFrom = t => {
     in(col, vals) { q.filt.push(r => vals.includes(r[col])); return api; },
     range(a, b) { q._from = a; q._to = b; return api; },
     then(res, rej) {
-      if (failTable === t) return Promise.resolve({ data: null, error: { message: 'boom' } }).then(res, rej);
+      if (failTable === t) return Promise.resolve({ data: null, error: readError }).then(res, rej);
       const rows = (tables[t] || []).filter(r => q.filt.every(f => f(r))).slice(q._from, q._to + 1);
       return Promise.resolve({ data: rows, error: null }).then(res, rej);
     },
@@ -80,6 +82,7 @@ for (const role of ['production_manager', 'sales_rep', 'payroll_employee', 'acco
   ctx(role);
   ok(`${role}: preview 403`, (await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A}`))).status === 403);
   ok(`${role}: csv 403`, (await R.csv.GET(req(`/api/reports/account-statement/csv?customerIds=${A}`))).status === 403);
+  ok(`${role}: pdf 403`, (await R.pdf.GET(req(`/api/reports/account-statement/pdf?customerIds=${A}`))).status === 403);
   ok(`${role}: groups 403`, (await R.groups.GET()).status === 403);
 }
 // happy path, both finance roles
@@ -93,8 +96,17 @@ for (const role of ['admin', 'head_of_sales']) {
 }
 ctx('admin');
 {
-  const csv = await (await R.csv.GET(req(`/api/reports/account-statement/csv?customerIds=${A},${B}`))).text();
+  const q = `customerIds=${A},${B}`;
+  const { b } = await j(await R.preview.GET(req(`/api/reports/account-statement?${q}`)));
+  const download = kind => R[kind].GET(req(`/api/reports/account-statement/${kind}?${q}&version=${b.data.version}`));
+  const csv = await (await download('csv')).text();
   ok('csv includes both invoices and the combined figures', csv.includes('INV-1') && csv.includes('INV-2') && csv.includes('1100.00'), csv.slice(0, 300));
+  const pdf = await download('pdf');
+  ok('PDF route runs the actual renderer', pdf.status === 200 && (await pdf.text()).startsWith('%PDF-'));
+  tables.order_payments[0].amount += 100;
+  ok('changed value rejects the old CSV and PDF preview', (await download('csv')).status === 409 && (await download('pdf')).status === 409);
+  tables.order_payments[0].amount -= 100;
+  ok('export without reviewing a preview rejects', (await R.csv.GET(req(`/api/reports/account-statement/csv?${q}`))).status === 409);
 }
 // validation
 ok('missing companies 400', (await R.preview.GET(req('/api/reports/account-statement'))).status === 400);
@@ -109,6 +121,30 @@ for (const t of ['orders', 'order_payments', 'customers']) {
   const c = await R.csv.GET(req(`/api/reports/account-statement/csv?customerIds=${A}`));
   failTable = null;
   ok(`failed ${t} read => 500, no statement`, r.status === 500 && c.status === 500 && !(await r.clone().json()).data);
+}
+{
+  const q = `customerIds=${A}&asAt=2026-02-01`;
+  failTable = 'order_invoice_corrections';
+  readError = { code: '42501', message: 'permission denied for table order_invoice_corrections' };
+  ok('permission failure on corrections fails closed', (await R.preview.GET(req(`/api/reports/account-statement?${q}`))).status === 500);
+  readError = { code: '42P01', message: 'relation public.order_invoice_corrections does not exist' };
+  const { b } = await j(await R.preview.GET(req(`/api/reports/account-statement?${q}`)));
+  ok('missing corrections table permits only a provisional preview', b.data?.provisional && b.data.notes.some(n => n.code === 'corrections_unavailable'));
+  ok('provisional preview cannot export CSV or PDF',
+    (await R.csv.GET(req(`/api/reports/account-statement/csv?${q}&version=${b.data.version}`))).status === 409
+    && (await R.pdf.GET(req(`/api/reports/account-statement/pdf?${q}&version=${b.data.version}`))).status === 409);
+  failTable = null;
+  readError = { message: 'boom' };
+}
+{
+  const { suspended_at } = tables.orders[0];
+  tables.orders[0].suspended_at = '2026-02-10T08:00:00Z';
+  tables.order_lifecycle_audit.push({ id: 'event1', entity_type: 'order', entity_id: 'o1', action: 'suspended', created_at: tables.orders[0].suspended_at });
+  const before = await j(await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A}&asAt=2026-02-01`)));
+  const after = await j(await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A}&asAt=2026-02-11`)));
+  ok('historical route loads dated suspension evidence', before.b.data?.totals.outstanding === 600 && after.b.data?.totals.outstanding === 0);
+  tables.orders[0].suspended_at = suspended_at;
+  tables.order_lifecycle_audit.pop();
 }
 // groups
 {

@@ -114,8 +114,14 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
   const download = async kind => {
     setBusy(true); setMsg("");
     try {
-      const res = await fetch(`/api/reports/account-statement/${kind}?${qs}`);
-      if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || "Export failed. Nothing was produced."); }
+      const params = new URLSearchParams(qs);
+      params.set("version", state.data.version);
+      const res = await fetch(`/api/reports/account-statement/${kind}?${params}`);
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        if (["STATEMENT_CHANGED", "STATEMENT_PROVISIONAL"].includes(j.code)) setNonce(n => n + 1);
+        throw new Error(j.error || "Export failed. Nothing was produced.");
+      }
       const blob = await res.blob();
       const cd = res.headers.get("Content-Disposition") || "";
       const name = /filename="?([^";]+)"?/.exec(cd)?.[1] || `Account_Statement_${asAt}.${kind}`;
@@ -130,7 +136,7 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
   const drill = st && drillId ? st.drill[drillId.id] : null;
   const figureOf = id => {
     if (!st) return null;
-    if (id === "billed" || id === "settled" || id === "outstanding" || id === "credit" || id === "opening") return st.totals[id];
+    if (Object.hasOwn(st.totals, id)) return st.totals[id];
     if (id.startsWith("ageing:")) return st.ageing.find(a => a.drill === id)?.amount ?? null;
     const m = /^company:([^:]+):(\w+)$/.exec(id);
     if (m) return st.companies.find(c => c.id === m[1])?.[m[2]] ?? null;
@@ -192,7 +198,7 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
         <Segmented label="Invoices in scope" value={scope} onChange={setScope}
           options={[{ value: "outstanding", label: "Outstanding only" }, { value: "all", label: "All invoices in scope" }]} />
         <div style={{ marginLeft: "auto" }}>
-          <ExportButtons onPdf={() => download("pdf")} onCsv={() => download("csv")} busy={busy} disabled={!st || state.loading} />
+          <ExportButtons onPdf={() => download("pdf")} onCsv={() => download("csv")} busy={busy} disabled={!st || st.provisional || state.loading} />
         </div>
       </div>
 
@@ -218,6 +224,7 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
             <ClickableStat label="Settled to date" value={kes(st.totals.settled)} drillId="settled" open={open} />
             <ClickableStat label="Outstanding" value={st.totals.outstanding > 0 ? kes(st.totals.outstanding) : "Cleared"} alert={st.totals.outstanding > 0} drillId="outstanding" open={open} />
             {st.totals.credit > 0 && <ClickableStat label="Overpaid / credit" value={kes(st.totals.credit)} sub="Not applied to other companies" drillId="credit" open={open} />}
+            {st.unappliedReceipts.length > 0 && <ClickableStat label="Receipts awaiting an invoice" value={kes(st.drill.unapplied.total)} sub="Not included in Settled" drillId="unapplied" open={open} />}
           </div>
 
           {/* Ageing */}
@@ -239,7 +246,7 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
                 {st.companies.map(c => (
                   <tr key={c.id}>
                     <td style={{ ...td, fontWeight: 600 }}><Link href={`/customers/${c.id}`} style={{ color: C.ink }}>{c.name}</Link></td>
-                    <td style={num}>{c.invoiceCount}</td>
+                    <td style={num}><Figure label={`${c.name} invoices`} onClick={() => open(c.drill.invoiceCount, "Invoices")}>{c.invoiceCount}</Figure></td>
                     <td style={num}><Figure label={`${c.name} billed`} onClick={() => open(c.drill.billed, `${c.name} billed`)}>{kes(c.billed)}</Figure></td>
                     <td style={num}><Figure label={`${c.name} settled`} onClick={() => open(c.drill.settled, `${c.name} settled`)}>{kes(c.settled)}</Figure></td>
                     <td style={num}><Figure label={`${c.name} outstanding`} onClick={() => open(c.drill.outstanding, `${c.name} outstanding`)}>{kes(c.outstanding)}</Figure></td>
@@ -247,17 +254,17 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
                 ))}
                 <tr>
                   <td style={{ ...td, fontWeight: 800 }}>Combined total</td>
-                  <td style={{ ...num, fontWeight: 800 }}>{st.totals.invoiceCount}</td>
-                  <td style={{ ...num, fontWeight: 800 }}>{kes(st.totals.billed)}</td>
-                  <td style={{ ...num, fontWeight: 800 }}>{kes(st.totals.settled)}</td>
-                  <td style={{ ...num, fontWeight: 800 }}>{kes(st.totals.outstanding)}</td>
+                  <td style={{ ...num, fontWeight: 800 }}><Figure label="combined invoice count" onClick={() => open("invoiceCount", "Invoices")}>{st.totals.invoiceCount}</Figure></td>
+                  {["billed", "settled", "outstanding"].map(key => <td key={key} style={{ ...num, fontWeight: 800 }}>
+                    <Figure label={`combined ${key}`} onClick={() => open(key, key)}>{kes(st.totals[key])}</Figure>
+                  </td>)}
                 </tr>
               </tbody>
             </table>
           </div>
 
           {/* Invoice register */}
-          <div style={{ fontSize: 13, fontWeight: 800, margin: "4px 0 6px" }}>Invoice register ({st.invoices.length})</div>
+          <div style={{ fontSize: 13, fontWeight: 800, margin: "4px 0 6px" }}>Invoice register (<Figure label="invoice count" onClick={() => open("invoiceCount", "Invoices")}>{st.invoices.length}</Figure>)</div>
           <div style={{ overflow: "auto", background: C.card, border: `1px solid ${C.line}`, borderRadius: C.radius, marginBottom: 14 }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead><tr>{["Company", "Invoice", "Issued", "Due"].map(h => <th key={h} style={th}>{h}</th>)}{["Billed", "Settled", "Balance"].map(h => <th key={h} style={{ ...th, textAlign: "right" }}>{h}</th>)}</tr></thead>
@@ -287,9 +294,6 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
               </tbody>
             </table>
           </div>
-          <p style={{ fontSize: 12, color: C.muted, marginTop: 10 }}>
-            Shows recorded payments only. Settlements that are not cash (for example goods supplied in kind) are not yet recorded here, so they are not counted until they are entered as a payment.
-          </p>
         </>
       )}
 

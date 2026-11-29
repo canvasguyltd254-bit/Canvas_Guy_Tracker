@@ -1,9 +1,11 @@
 "use client";
 import { Fragment, useEffect, useMemo, useState, useCallback } from "react";
 import { useAuth } from "@/shared/context/AuthContext";
-import { C, Panel, StatCard, Notice, Empty, Loading, Badge } from "@/shared/ui/ds";
+import { C, Panel, Notice, Empty, Loading, Badge } from "@/shared/ui/ds";
+import DrillStat from "./DrillStat";
 import { describePeriod } from "@/shared/lib/customerReport";
 import { sortRows } from "@/shared/lib/reports/orderRules";
+import { pnlTotals } from "@/shared/lib/reports/orderPnl";
 import { PeriodButton, ExportButtons } from "./ReportBar";
 import { exportPdf, exportCsv } from "./reportExport";
 import { SortTh, useSort } from "./SortTh";
@@ -60,7 +62,7 @@ export default function OrderPnlReport({ range, today, onRangeChange }) {
     return sortRows(list, sort.field, sort.dir, (r, f) => r[f]);
   }, [data, search, sort]);
 
-  const t = data?.totals;
+  const t = useMemo(() => data ? pnlTotals(rows) : null, [data, rows]);
   const name = ext => `Order_PnL_${range.from}_to_${range.to}.${ext}`;
 
   const onPdf = useCallback(async () => {
@@ -110,10 +112,12 @@ export default function OrderPnlReport({ range, today, onRangeChange }) {
       {!loading && data && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
-            <StatCard label="Orders" value={String(t.count)} />
-            <StatCard label="Revenue (ex-VAT)" value={kes(t.revenue)} mono />
-            <StatCard label="Total cost" value={kes(t.cost)} sub={`Materials ${kes(t.materials)} · Labour ${kes(t.labour)} · Direct ${kes(t.direct)}`} mono />
-            <StatCard label="Profit" value={kes(t.profit)} sub={t.margin === null ? "" : `${t.margin.toFixed(1)}% margin`} alert={t.profit < 0} mono />
+            {[["Orders", "count"], ["Revenue (ex-VAT)", "revenue"], ["Total cost", "cost"], ["Profit", "profit"]].map(([label, field]) =>
+              <DrillStat key={field} label={label} value={field === "count" ? String(t.count) : kes(t[field])} figure={t[field]}
+                rows={rows.map(r => ({ ...r, orderId: r.id, company: r.client, detail: r.revenue_estimated ? "Revenue estimated" : "" }))}
+                count={field === "count"} amount={field === "count" ? undefined : r => r[field]}
+                columns={["company", "invoice_number", "status", "revenue", "materials", "labour", "direct"]}
+                basis={`Orders created ${describePeriod(range)} · same search as this report. Labour uses payroll allocations.`} mono />)}
           </div>
 
           {(t.estimated > 0 || t.uncosted > 0 || data.excludedOrders > 0) && (

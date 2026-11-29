@@ -35,7 +35,7 @@ export async function GET(request) {
     if (authError) return authError;
 
     const today = nairobiToday();
-    const statement = await buildStatementForRequest(serviceClient, new URL(request.url).searchParams, today);
+    const statement = await buildStatementForRequest(serviceClient, new URL(request.url).searchParams, today, { exporting: true });
     const pdf = await spawnPdf({ statement, generatedBy: displayName || '', generatedOn: today });
 
     const safe = statement.companies.length === 1 ? statement.companies[0].name.replace(/[^a-zA-Z0-9]+/g, '_') : `${statement.companies.length}_companies`;
@@ -43,6 +43,7 @@ export async function GET(request) {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': `attachment; filename="Account_Statement_${safe}_${statement.asAt}.pdf"`,
       },
     });

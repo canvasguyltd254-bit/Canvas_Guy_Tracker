@@ -252,6 +252,18 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       y += 5 * MM;
     }
 
+    if (st.unappliedReceipts?.length) {
+      ensure(12 * MM);
+      y = sectionBar(doc, y, 'RECEIPTS AWAITING AN INVOICE (NOT IN SETTLED TOTAL)');
+      for (const p of st.unappliedReceipts) {
+        ensure(ROW_H);
+        text(doc, `${fmtDay(p.date)}  |  ${p.company}  |  ${p.order_num}  |  ${p.reference || p.method}`, M, y + 1.7 * MM, { maxW: CW - 38 * MM });
+        text(doc, `KES ${fmt(p.amount)}`, W - M - 38 * MM, y + 1.7 * MM, { right: true, w: 38 * MM });
+        y += ROW_H;
+      }
+      y += 3 * MM;
+    }
+
     // Notes
     if (st.notes.length) {
       ensure(12 * MM);

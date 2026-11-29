@@ -3,7 +3,8 @@ import { useMemo, useState, useEffect, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/shared/context/AuthContext";
 import { CATEGORIES } from "@/modules/orders/components/constants";
-import { C, Loading, Notice, StatCard, Btn } from "@/shared/ui/ds";
+import { C, Loading, Notice, Btn } from "@/shared/ui/ds";
+import DrillStat from "./DrillStat";
 import { presetRange, describePeriod } from "@/shared/lib/customerReport";
 import { nairobiToday } from "@/shared/lib/reports/dateBounds";
 import { makeValueModel, makeOrderFilters, countUndatedReceivables, sortRows, DEFAULT_SORT } from "@/shared/lib/reports/orderRules";
@@ -142,15 +143,23 @@ export default function Reports({ refreshKey = 0 } = {}) {
 
   const workload = useMemo(() => {
     if (reportType !== "workload") return null;
-    const map = {};
+    const map = new Map();
     rows.forEach(r => {
       const items = data.itemsByOrder[r.id] || [];
-      if (!items.length) map.Other = (map.Other || 0) + 1;
-      else items.forEach(i => { map[i.category || "Other"] = (map[i.category || "Other"] || 0) + (i.quantity || 1); });
+      (items.length ? items : [{}]).forEach((i, index) => {
+        const category = i.category || "Other";
+        if (!map.has(category)) map.set(category, []);
+        map.get(category).push({ ...r, key: `${r.id}:${index}`, orderId: r.id, company: r.client, qty: Number(i.quantity) || 1, detail: i.description || r.status });
+      });
     });
-    return CATEGORIES.map(c => ({ label: c, qty: map[c] || 0 })).filter(c => c.qty > 0);
+    return CATEGORIES.filter(c => map.has(c)).map(label => ({ label, rows: map.get(label), qty: map.get(label).reduce((n,r) => n + r.qty, 0) }));
   }, [reportType, rows, data.itemsByOrder]);
 
+  const orderDrillRows = rows.map(r => ({ ...r, company: r.client, orderId: r.id }));
+  const orderDrillProps = {
+    basis: `${meta.label} · ${meta.range ? describePeriod(range) : `Current as at ${today}`} · same customer and search filters as the report.`,
+    columns: ["company", "invoice_number", "order_num", "status", "payment_due_date"],
+  };
   const unitsById = useMemo(() => Object.fromEntries(rows.map(r => [r.id, r.units])), [rows]);
 
   // ── export ─────────────────────────────────────────────────────────────────
@@ -283,11 +292,11 @@ export default function Reports({ refreshKey = 0 } = {}) {
           {summary && (
             <>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
-                <StatCard label="Orders" value={String(summary.count)} />
-                <StatCard label="Invoiced" value={kes(summary.billable)} sub={summary.undelivered > 0 ? `+ ${kes(summary.undelivered)} not yet delivered` : undefined} mono />
-                <StatCard label="Paid" value={kes(summary.paid)} mono />
-                <StatCard label="Balance owed" value={summary.balance > 0 ? kes(summary.balance) : "Cleared"} alert={summary.balance > 0} mono />
-                <StatCard label="Overdue" value={summary.overdue > 0 ? kes(summary.overdue) : "None"} sub={summary.overdueCount ? `${summary.overdueCount} order${summary.overdueCount === 1 ? "" : "s"}` : undefined} alert={summary.overdue > 0} mono />
+                <DrillStat {...orderDrillProps} label="Orders" value={String(summary.count)} figure={summary.count} rows={orderDrillRows} count />
+                <DrillStat {...orderDrillProps} label="Invoiced" value={kes(summary.billable)} figure={summary.billable} rows={orderDrillRows.filter(r => r.billable != null)} amount={r => r.billable} mono />
+                <DrillStat {...orderDrillProps} label="Paid" value={kes(summary.paid)} figure={summary.paid} rows={orderDrillRows.filter(r => r.paid !== 0)} amount={r => r.paid} mono />
+                <DrillStat {...orderDrillProps} label="Balance owed" value={summary.balance > 0 ? kes(summary.balance) : "Cleared"} figure={summary.balance} rows={orderDrillRows.filter(r => r.balance > 0)} amount={r => r.balance} alert={summary.balance > 0} mono />
+                <DrillStat {...orderDrillProps} label="Overdue" value={summary.overdue > 0 ? kes(summary.overdue) : "None"} figure={summary.overdue} rows={orderDrillRows.filter(r => r.balance != null && r.days_late > 0)} amount={r => r.balance} alert={summary.overdue > 0} mono />
               </div>
               {summary.unknown > 0 && (
                 <Notice color="amber" style={{ marginBottom: 12 }}>{summary.unknown} order{summary.unknown === 1 ? "" : "s"} left out of the totals: delivery value unavailable.</Notice>
@@ -303,20 +312,18 @@ export default function Reports({ refreshKey = 0 } = {}) {
 
           {isSupplier && supplierTotals && rows.length > 0 && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
-              <StatCard label="Purchases" value={String(rows.length)} />
-              <StatCard label="Total" value={kes(supplierTotals.total)} mono />
-              <StatCard label="Paid" value={kes(supplierTotals.paid)} mono />
-              <StatCard label="Outstanding" value={supplierTotals.balance > 0 ? kes(supplierTotals.balance) : "Cleared"} alert={supplierTotals.balance > 0} mono />
+              {[[ "Purchases", "count" ], ["Total", "total_amount", "total"], ["Paid", "amount_paid", "paid"], ["Outstanding", "balance", "balance"]].map(([label, field, tally]) =>
+                <DrillStat key={field} label={label} value={tally ? kes(supplierTotals[tally]) : String(rows.length)}
+                  figure={tally ? supplierTotals[tally] : rows.length} rows={rows} basis={orderDrillProps.basis}
+                  columns={["supplier_name", "purchase_date", "items_bought"]} count={!tally} amount={tally ? r => r[field] : undefined} mono />)}
             </div>
           )}
 
           {workload && workload.length > 0 && (
             <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
               {workload.map(c => (
-                <div key={c.label} style={{ padding: "12px 16px", borderRadius: C.radiusSm, background: C.card, border: `1px solid ${C.line}`, flex: "1 1 120px", minWidth: 110 }}>
-                  <div style={{ fontSize: 24, fontWeight: 800, color: C.coral, fontFamily: C.mono }}>{c.qty}</div>
-                  <div style={{ fontSize: 11, color: C.muted, fontWeight: 500 }}>{c.label}</div>
-                </div>
+                <DrillStat key={c.label} label={c.label} value={String(c.qty)} figure={c.qty} count amount={r => r.qty}
+                  rows={c.rows} basis={orderDrillProps.basis} columns={["company", "invoice_number", "order_num", "status", "due_date"]} />
               ))}
             </div>
           )}

@@ -276,3 +276,47 @@ test('an empty account is a valid zero statement, not an error', () => {
   assert.equal(s.invoices.length, 0);
   assert.equal(s.ageing.reduce((t, a) => t + a.amount, 0), 0);
 });
+
+test('historical suspension and resumption respect the cutoff, not current status', () => {
+  const o = ord('o', KNP.id, 'INV-1', 'ORD-1', 1000, '2026-11-01', null,
+    { suspended_at: null, invoice_journal_entry_id: 'journal' });
+  const lifecycle = [
+    { id: 'e1', entity_id: 'o', action: 'suspended', created_at: '2026-11-15T10:00:00Z' },
+    { id: 'e2', entity_id: 'o', action: 'unsuspended', created_at: '2026-11-20T10:00:00Z' },
+  ];
+  const forDay = (asAt, order = o) => buildAccountStatement({ customers: [KNP], orders: [order], lifecycle, asAt, today: AS_AT });
+  assert.equal(forDay('2026-11-10', { ...o, suspended_at: lifecycle[0].created_at }).totals.outstanding, 1000);
+  assert.equal(forDay('2026-11-17').totals.outstanding, 0);
+  assert.equal(forDay('2026-11-22').totals.outstanding, 1000);
+  assert.equal(forDay('2026-11-10', { ...o, status: 'Cancelled / Refunded' }).provisional, true);
+  assert.equal(forDay('2026-11-10', { ...o, invoice_journal_entry_id: null }).provisional, true);
+});
+
+test('pre-invoice receipts have a drill and CSV row and do not inflate settled', () => {
+  const o = sample();
+  o.orders[0].invoice_issued_at = '2026-11-29T09:00:00+03:00';
+  const st = buildAccountStatement(o);
+  assert.equal(st.drill.unapplied.total, 2000000);
+  assert.equal(st.totals.settled, 90000);
+  assert.ok(statementToCsv(st).includes('Receipt awaiting invoice'));
+});
+
+test('identical company names stay separate and counts are contributions of one', () => {
+  const o = sample();
+  o.customers[1] = { ...JW, name: KNP.name };
+  const st = buildAccountStatement(o);
+  assert.equal(st.drill.billed.groups.length, 2);
+  assert.equal(st.drill.invoiceCount.total, 4);
+  assert.ok(st.drill.invoiceCount.rows.every(r => r.amount === 1));
+});
+
+test('statement CSV neutralises formula-like text without changing signed amounts', () => {
+  const o = sample();
+  o.payments[0].description = '=example';
+  o.customers[0] = { ...KNP, name: '+Company', opening_balance: -12.34 };
+  const csv = statementToCsv(buildAccountStatement(o));
+  assert.ok(csv.includes("'=example"));
+  assert.ok(csv.includes("'+Company"));
+  assert.ok(csv.includes(',-12.34,'));
+  assert.ok(!csv.includes(",'-12.34,"));
+});

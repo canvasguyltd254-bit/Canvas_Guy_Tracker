@@ -16,8 +16,9 @@
  *    (order_invoice_corrections), i.e. what it stood at on the cutoff date.
  *  - A payment counts if it was dated on or before the cutoff and had not been reversed by then.
  *    A payment reversed AFTER the cutoff still counts (and is flagged).
- *  - Cancelled and suspended orders, orders without an invoice number and invoices issued after the
- *    cutoff are not on the statement; they are listed in `notes` with their own drill-down.
+ *  - Suspension for past dates comes from dated events. A currently cancelled invoice has no
+ *    trustworthy cancellation/credit date in the order status, so it makes the statement provisional.
+ *  - Receipts on orders not yet invoiced as at the cutoff are shown separately as unapplied.
  *  - Opening balance (customer record) counts when its date is on or before the cutoff (or undated).
  *
  * A balance under KES 0.50 counts as settled for the "outstanding only" scope (same tolerance as the rest of
@@ -29,6 +30,8 @@
 import { SETTLED_TOLERANCE } from '../customerBalance.js';
 import { AGEING_BUCKETS, ageingBucket } from '../invoiceView.js';
 import { CANCELLED_STATUSES } from './orderRules.js';
+import { csvCell } from './csv.js';
+import { isChargeItem } from '../orderLineTypes.js';
 
 export const SCOPES = ['outstanding', 'all'];
 export const SCOPE_LABELS = {
@@ -51,13 +54,14 @@ export function nairobiDay(ts) {
   return new Date(d.getTime() + 3 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-const TERMS_LABEL = { '30_day': '30 day', '60_day': '60 day', custom: 'Custom terms', cash_before: 'Cash before', cod: 'Cash on delivery', deposit: 'Deposit' };
+const TERMS_LABEL = { '30_day': '30 day', '60_day': '60 day', '50_deposit': '50% deposit', custom: 'Custom terms', cash_before: 'Cash before', cod: 'Cash on delivery', deposit: 'Deposit' };
 export const termsLabel = t => (t ? (TERMS_LABEL[t] || String(t).replace(/_/g, ' ')) : '');
 
 const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
 
 /** "372 pcs · Mirrors, Frames" — a short scope line from an order's items. */
 export function scopeText(items = []) {
+  items = items.filter(i => !isChargeItem(i));
   if (!items.length) return '';
   const units = sum(items, i => Number(i.quantity) || 0);
   const cats = [];
@@ -81,7 +85,7 @@ export function scopeText(items = []) {
  * @param {'outstanding'|'all'} [input.scope]
  */
 export function buildAccountStatement({
-  customers = [], orders = [], payments = [], corrections = [], items = [],
+  customers = [], orders = [], payments = [], corrections = [], items = [], lifecycle = [],
   asAt, today = null, scope = 'outstanding',
 } = {}) {
   if (!isIso(asAt)) throw new Error('A cutoff date (YYYY-MM-DD) is required.');
@@ -89,6 +93,14 @@ export function buildAccountStatement({
   if (!customers.length) throw new Error('Choose at least one company.');
 
   const custById = new Map(customers.map(c => [c.id, c]));
+  const customerNameCounts = new Map();
+  for (const c of customers) customerNameCounts.set(c.name, (customerNameCounts.get(c.name) || 0) + 1);
+  const historical = !!(today && asAt < today);
+  const eventsByOrder = new Map();
+  for (const e of [...lifecycle].sort((a,b) => Date.parse(a.created_at) - Date.parse(b.created_at) || String(a.id).localeCompare(String(b.id)))) {
+    if (!eventsByOrder.has(e.entity_id)) eventsByOrder.set(e.entity_id, []);
+    eventsByOrder.get(e.entity_id).push(e);
+  }
   const itemsByOrder = new Map();
   for (const it of items) {
     if (!itemsByOrder.has(it.order_id)) itemsByOrder.set(it.order_id, []);
@@ -115,20 +127,42 @@ export function buildAccountStatement({
   const reversedLater = [];                  // counted, but reversed after the cutoff
   const legacyDate = [];
   const adjustedAfter = [];
+  const unverifiable = [];
+  const unapplied = [];
 
   const ordersSorted = [...orders].filter(o => custById.has(o.customer_id));
   for (const o of ordersSorted) {
     const company = custById.get(o.customer_id).name;
     const base = { orderId: o.id, company, customerId: o.customer_id, order_num: o.order_num || '', invoice_number: o.invoice_number || '' };
 
-    if (CANCELLED_STATUSES.has(o.status)) { excluded.cancelled.push({ ...base, amount: toCents(o.total_value), detail: o.status }); continue; }
-    if (o.suspended_at) { excluded.suspended.push({ ...base, amount: toCents(o.total_value), detail: 'Suspended' }); continue; }
-    if (!o.invoice_number) { excluded.not_invoiced.push({ ...base, amount: toCents(o.total_value), detail: o.status || '' }); continue; }
-
     let issued = nairobiDay(o.invoice_issued_at);
-    let legacy = false;
-    if (!issued) { issued = nairobiDay(o.created_at); legacy = true; }
-    if (!issued || issued > asAt) { excluded.issued_after.push({ ...base, amount: toCents(o.total_value), detail: `Issued ${issued || 'on an unknown date'}` }); continue; }
+    const legacy = !issued;
+    if (!issued) issued = nairobiDay(o.created_at);
+    const existed = nairobiDay(o.created_at);
+    if (CANCELLED_STATUSES.has(o.status)) {
+      if (o.invoice_number && (!issued || issued <= asAt)) {
+        unverifiable.push({ ...base, amount: toCents(o.total_value), detail: 'Cancellation/refund status alone does not prove when or whether the invoice was credited.' });
+      }
+      if (!historical || !o.invoice_number) { excluded.cancelled.push({ ...base, amount: toCents(o.total_value), detail: o.status }); continue; }
+    }
+    const events = eventsByOrder.get(o.id) || [];
+    const eventAt = events.findLast(e => {
+      const date = nairobiDay(e.created_at);
+      return date && date <= asAt;
+    });
+    const suspendedDay = nairobiDay(o.suspended_at);
+    const suspended = !historical ? !!o.suspended_at
+      : eventAt ? eventAt.action === 'suspended' : !!suspendedDay && suspendedDay <= asAt;
+    if (historical && events[0]?.action === 'unsuspended' && !eventAt && o.invoice_number && issued <= asAt) {
+      unverifiable.push({ ...base, amount: toCents(o.total_value), detail: 'A later resume is recorded without a matching suspension date.' });
+    }
+    if (suspended) { excluded.suspended.push({ ...base, amount: toCents(o.total_value), detail: 'Suspended at the cutoff' }); continue; }
+    const isBilled = !!o.invoice_number && !!issued && issued <= asAt;
+    if (historical && o.invoice_number && ((!issued || issued <= asAt) && (legacy || o.invoice_journal_entry_id === null))) {
+      unverifiable.push({ ...base, amount: toCents(o.total_value), detail: 'Missing a recorded issue date or posted invoice baseline.' });
+    }
+    if (!o.invoice_number && (!existed || existed <= asAt)) excluded.not_invoiced.push({ ...base, amount: toCents(o.total_value), detail: o.status || '' });
+    else if (o.invoice_number && !isBilled) excluded.issued_after.push({ ...base, amount: toCents(o.total_value), detail: `Issued ${issued || 'on an unknown date'}` });
 
     // Value on the cutoff date = today's total minus corrections recorded after it.
     const after = corrAfterByOrder.get(o.id) || [];
@@ -144,14 +178,16 @@ export function buildAccountStatement({
         id: p.id, orderId: o.id, company, customerId: o.customer_id,
         date: pDay, invoice_number: o.invoice_number, order_num: o.order_num || '',
         reference: p.description || '', method: p.payment_method || 'Unspecified',
-        banked_date: p.banked_date || null, amount: toCents(p.amount),
+        banked_date: p.banked_date && p.banked_date <= asAt ? p.banked_date : null, amount: toCents(p.amount),
       };
       if (!pDay || pDay > asAt) { payAfterCutoff.push({ ...row, detail: `Dated ${pDay || 'unknown'}, after the cutoff` }); continue; }
       if (revDay && revDay <= asAt) continue;               // already reversed on the cutoff date: not a payment then
       if (revDay) { row.reversedOn = revDay; reversedLater.push({ ...row, detail: `Reversed ${revDay}, after the cutoff` }); }
+      if (!isBilled) { unapplied.push(row); continue; }
       counted.push(row);
       settled += row.amount;
     }
+    if (!isBilled) continue;
     counted.sort((a, b) => (a.date + a.id).localeCompare(b.date + b.id));
 
     const balance = billed - settled;
@@ -240,8 +276,10 @@ export function buildAccountStatement({
   const groupsOf = rows => {
     const m = new Map();
     for (const r of rows) {
-      const g = m.get(r.company) || { key: r.company, label: r.company, total: 0, count: 0 };
-      g.total += Math.round(r.amount * 100); g.count += 1; m.set(r.company, g);
+      const key = r.customerId;
+      const label = customerNameCounts.get(r.company) > 1 ? `${r.company} · ${key}` : r.company;
+      const g = m.get(key) || { key, label, total: 0, count: 0 };
+      g.total += Math.round(r.amount * 100); g.count += 1; m.set(key, g);
     }
     return [...m.values()].map(g => ({ ...g, total: money(g.total) }));
   };
@@ -254,6 +292,10 @@ export function buildAccountStatement({
   const sharedBasis = `Same cutoff (${asAt}), companies and scope (${scopeLabel}) as the figure you clicked.`;
 
   const mkInvoiceDrills = (prefix, titleSuffix, list, extraOpenings) => {
+    addDrill(`${prefix}invoiceCount`, {
+      title: `Invoices${titleSuffix}`, kind: 'count', amountLabel: 'Invoices', columns: INV_COLS,
+      basis: sharedBasis, rows: list.map(i => invRow(i, 100)),
+    });
     addDrill(`${prefix}billed`, {
       title: `Billed${titleSuffix}`, kind: 'invoices', amountLabel: 'Billed', columns: INV_COLS,
       basis: `Issued invoice amounts ${asAtLabel}, after removing corrections recorded later. ${sharedBasis}`,
@@ -275,6 +317,11 @@ export function buildAccountStatement({
   for (const c of customers) {
     mkInvoiceDrills(`company:${c.id}:`, ` — ${c.name}`, inScope.filter(i => i.customerId === c.id), openings.filter(o => o.customerId === c.id));
   }
+  addDrill('unapplied', {
+    title: 'Receipts awaiting an invoice', kind: 'payments', amountLabel: 'Amount', columns: PAY_COLS,
+    basis: `Recorded receipts by ${asAt} on orders not yet invoiced at that date. Not netted against other invoices or included in Settled.`,
+    rows: unapplied.map(payRow),
+  });
   addDrill('credit', {
     title: 'Unapplied credit', kind: 'invoices', amountLabel: 'Credit', columns: INV_COLS,
     basis: `Invoices paid more than billed${openNeg ? ' and negative opening balances' : ''}. Credit is never applied to another invoice or another company automatically. ${sharedBasis}`,
@@ -282,7 +329,7 @@ export function buildAccountStatement({
   });
   addDrill('opening', {
     title: 'Opening balance', kind: 'invoices', amountLabel: 'Balance', columns: INV_COLS,
-    basis: 'Balance recorded on the customer profile for money owed before the tracker was used. It is not reduced by later payments; clear it by changing the profile.',
+    basis: 'Balance brought forward on the customer profile. This is separate from invoice settlements; no receipt is allocated to it by this report.',
     rows: openings.map(openRow),
   });
 
@@ -319,9 +366,10 @@ export function buildAccountStatement({
 
   // notes: things the reader should know, each with its own records
   const notes = [];
+  notes.push({ code: 'payment_basis', level: 'info', count: 0, message: 'Only recorded payments count towards settlement. In-kind settlements are not supported and must not be recorded as cash.' });
   const note = (code, level, message, list, mapRow) => {
     if (!list.length) return;
-    addDrill(`note:${code}`, { title: message, kind: 'invoices', amountLabel: 'Amount', columns: INV_COLS, basis: 'Records behind this note.', rows: list.map(mapRow) });
+    addDrill(`note:${code}`, { title: message, kind: 'notes', amountLabel: 'Amount', columns: ['company','invoice_number','order_num','issued'], basis: 'Records behind this note.', rows: list.map(mapRow) });
     notes.push({ code, level, message, count: list.length, total: drill[`note:${code}`].total, drill: `note:${code}` });
   };
   note('cancelled', 'info', `${excluded.cancelled.length} cancelled order${excluded.cancelled.length === 1 ? '' : 's'} left out`, excluded.cancelled, r => listRow(r));
@@ -332,10 +380,13 @@ export function buildAccountStatement({
   note('adjusted_after', 'warn', `${adjustedAfter.length} invoice${adjustedAfter.length === 1 ? ' was' : 's were'} corrected after ${asAt}; shown at ${asAt} value`, adjustedAfter, r => listRow(r));
   note('reversed_later', 'warn', `${reversedLater.length} payment${reversedLater.length === 1 ? ' was' : 's were'} reversed after ${asAt} and still counted`, reversedLater, r => ({ ...listRow(r), key: `x:${r.id}`, issued: r.date }));
   note('payment_after', 'info', `${payAfterCutoff.length} payment${payAfterCutoff.length === 1 ? ' is' : 's are'} dated after ${asAt} and not counted`, payAfterCutoff, r => ({ ...listRow(r), key: `x:${r.id}`, issued: r.date }));
-  if (today && asAt < today) {
+  note('unverifiable', 'warn', 'Invoice history could not be verified. Client export is blocked.', unverifiable, r => listRow(r));
+  const openingUnverified = historical && openings.length > 0;
+  if (openingUnverified) notes.push({ code: 'opening_unverified', level: 'warn', count: openings.length, drill: 'opening', message: 'Opening balances use current profile values; their change history cannot be verified. Client export is blocked.' });
+  if (historical) {
     notes.push({
       code: 'historical', level: 'warn', count: 0, total: 0,
-      message: `This is a past-date statement. It uses recorded payment dates, reversals and invoice corrections. Changes made before corrections were recorded (for example an order total edited before invoicing) cannot be reconstructed.`,
+      message: 'Past-date figures use recorded suspension events, invoice corrections, payment dates and reversals. Profile details and invoice scope text are current; changes never recorded in the system cannot be reconstructed.',
     });
   }
 
@@ -351,16 +402,16 @@ export function buildAccountStatement({
       outstanding: money(outstandingOf(list) + sum(ops, o => Math.max(0, o.amount))),
       credit: money(creditOf(list) + sum(ops, o => Math.max(0, -o.amount))),
       opening: money(sum(ops, o => o.amount)),
-      drill: { billed: `company:${c.id}:billed`, settled: `company:${c.id}:settled`, outstanding: `company:${c.id}:outstanding` },
+      drill: { billed: `company:${c.id}:billed`, settled: `company:${c.id}:settled`, outstanding: `company:${c.id}:outstanding`, invoiceCount: `company:${c.id}:invoiceCount` },
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
   // ── self-check: every figure equals the sum of the records behind it ────────
   const checks = [
     ['billed', money(totals.billed)], ['settled', money(totals.settled)], ['outstanding', money(totals.outstanding)],
-    ['credit', money(totals.credit)], ['opening', money(totals.opening)],
+    ['credit', money(totals.credit)], ['opening', money(totals.opening)], ['invoiceCount', totals.invoiceCount],
     ['allTime:billed', money(allTime.billed)], ['allTime:settled', money(allTime.settled)], ['allTime:outstanding', money(allTime.outstanding)],
-    ...companies.flatMap(c => [[`company:${c.id}:billed`, c.billed], [`company:${c.id}:settled`, c.settled], [`company:${c.id}:outstanding`, c.outstanding]]),
+    ...companies.flatMap(c => [[`company:${c.id}:billed`, c.billed], [`company:${c.id}:settled`, c.settled], [`company:${c.id}:outstanding`, c.outstanding], [`company:${c.id}:invoiceCount`, c.invoiceCount]]),
   ];
   for (const [id, figure] of checks) {
     if (Math.abs(drill[id].total - figure) > 0.004) throw new Error(`Statement does not reconcile: ${id} is ${figure} but its records add up to ${drill[id].total}.`);
@@ -380,7 +431,7 @@ export function buildAccountStatement({
 
   return {
     asAt, scope, scopeLabel: SCOPE_LABELS[scope],
-    historical: !!(today && asAt < today),
+    historical, provisional: openingUnverified || unverifiable.length > 0,
     companies,
     totals: {
       invoiceCount: totals.invoiceCount, billed: money(totals.billed), settled: money(totals.settled),
@@ -403,17 +454,13 @@ export function buildAccountStatement({
     })),
     notes,
     drill,
+    unappliedReceipts: drill.unapplied.rows,
   };
 }
 
 // ── CSV (same object as the preview and the PDF) ──────────────────────────────
 
-const csvCell = v => {
-  if (v === null || v === undefined) return '';
-  const s = String(v);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-const fix2 = n => (n === null || n === undefined ? '' : (Math.round(n * 100) / 100).toFixed(2));
+const fix2 = n => n ?? '';
 
 export const STATEMENT_CSV_HEADER = [
   'Record', 'Company', 'Invoice', 'Order', 'Scope', 'Issued / date', 'Terms', 'Due', 'Reference', 'Method', 'Billed', 'Settled', 'Balance', 'Ageing',
@@ -434,11 +481,14 @@ export function statementToCsv(st) {
   for (const p of st.payments) {
     rows.push(['Payment', p.company, p.invoice_number, p.order_num, '', p.date, '', '', p.reference, p.method, '', fix2(p.amount), '', '']);
   }
+  for (const p of st.unappliedReceipts) {
+    rows.push(['Receipt awaiting invoice', p.company, '', p.order_num, '', p.date, '', '', p.reference, p.method, '', p.amount, '', '']);
+  }
   for (const c of st.companies) {
     rows.push(['Company subtotal', c.name, '', '', '', '', '', '', '', '', fix2(c.billed), fix2(c.settled), fix2(c.outstanding), '']);
   }
   rows.push(['TOTAL', 'All companies', '', '', '', '', '', '', '', '', fix2(st.totals.billed), fix2(st.totals.settled), fix2(st.totals.outstanding), '']);
   if (st.totals.credit > 0) rows.push(['Unapplied credit', 'All companies', '', '', '', '', '', '', '', '', '', '', fix2(st.totals.credit), '']);
   for (const n of st.notes) rows.push(['Note', '', '', '', n.message]);
-  return rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+  return rows.map(r => r.map(v => csvCell(v, { decimals: 2 })).join(',')).join('\r\n');
 }

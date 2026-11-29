@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useAuth } from "@/shared/context/AuthContext";
-import { C, Panel, PanelHead, StatCard, Notice, Empty, Loading } from "@/shared/ui/ds";
+import { C, Panel, PanelHead, Notice, Empty, Loading } from "@/shared/ui/ds";
+import DrillStat from "./DrillStat";
 import { describePeriod } from "@/shared/lib/customerReport";
 import { sortRows } from "@/shared/lib/reports/orderRules";
 import { PRODUCT_CASH_COLUMNS } from "@/shared/lib/reports/productCash";
@@ -97,10 +98,16 @@ export default function ProductCashReport({ range, today, onRangeChange }) {
           )}
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 14 }}>
-            <StatCard label="Cash received" value={kes(rc.total)} sub={rc.ok ? "Matches Payments Received" : "Allocated total"} mono />
-            <StatCard label="Orders raised" value={kes(t.invoiced)} sub={`${fl.cohortOrders} invoiced order${fl.cohortOrders === 1 ? "" : "s"}`} mono />
-            <StatCard label="Outstanding" value={kes(t.outstanding)} sub="On those orders" alert={t.outstanding >= 0.5} mono />
-            <StatCard label="Est. margin" value={pc(t.margin)} sub={t.margin === null ? "No costs recorded" : kes(t.profit)} mono />
+            <DrillStat label="Cash received" value={kes(rc.total)} figure={rc.total} sub={rc.ok ? "Matches Payments Received" : "Allocated total"}
+              rows={[...rows, ...(rc.unallocated ? [{ category: "Unallocated", cash: rc.unallocated, detail: "No order lines for allocation" }] : [])]}
+              columns={["category"]} amount={r => r.cash} basis={`${describePeriod(range)} · receipts allocated by order line value. Use Payments Received for original receipts.`} mono />
+            <DrillStat label="Orders raised" value={kes(t.invoiced)} figure={t.invoiced} rows={rows} columns={["category"]}
+              sub={`${fl.cohortOrders} invoiced orders`} amount={r => r.invoiced} basis={`${describePeriod(range)} · order creation date; split by category.`} mono />
+            <DrillStat label="Outstanding" value={kes(t.outstanding)} figure={t.outstanding} rows={rows} columns={["category"]}
+              amount={r => r.outstanding} basis={`${describePeriod(range)} · billed minus collected on those orders; split by category.`} alert={t.outstanding >= 0.5} mono />
+            <DrillStat label="Est. margin" value={pc(t.margin)} rows={rows} columns={["category", "revenue", "cost", "profit"]}
+              contributionLabel="Profit" figure={t.profit} amount={r => r.profit}
+              basis={t.margin === null ? "Margin unavailable without cost and revenue." : `Margin = total estimated profit ÷ total revenue ex-VAT = ${pc(t.margin)}. Based on orders in ${describePeriod(range)}.`} mono />
           </div>
 
           {(rc.unallocated > 0 || rc.excluded > 0 || fl.ordersWithoutLines > 0 || fl.estimatedOrders > 0 || fl.uncostedOrders > 0) && (

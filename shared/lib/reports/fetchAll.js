@@ -17,7 +17,7 @@ export async function fetchAllRows(buildPage, { label = 'rows', pageSize = 1000,
   for (let page = 0; page < maxPages; page += 1) {
     const from = page * pageSize;
     const { data, error } = await buildPage(from, from + pageSize - 1);
-    if (error) throw new Error(`Could not load ${label}: ${error.message || String(error)}`);
+    if (error) throw new Error(`Could not load ${label}: ${error.message || String(error)}`, { cause: error });
     const rows = data || [];
     all.push(...rows);
     if (rows.length < pageSize) return all;

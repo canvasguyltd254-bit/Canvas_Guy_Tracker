@@ -2,7 +2,9 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { createClient } from "@/shared/supabase/client";
 import { useAuth } from "@/shared/context/AuthContext";
-import { C, Panel, PanelHead, StatCard, Notice, Empty, Loading } from "@/shared/ui/ds";
+import DrillStat from "./DrillStat";
+import DrillPanel from "./DrillPanel";
+import { C, Panel, PanelHead, Notice, Empty, Loading } from "@/shared/ui/ds";
 import { fetchAllRows } from "@/shared/lib/reports/fetchAll";
 import { PAYMENT_COLUMNS } from "@/shared/lib/reports/paymentsReceived";
 import { describePeriod, formatDay } from "@/shared/lib/customerReport";
@@ -101,6 +103,12 @@ export default function PaymentsReceivedReport({ range, today, onRangeChange }) 
 
   const methods = useMemo(() => (data?.byMethod || []).map(m => m.name), [data]);
   const s = data?.summary;
+  const drillRows = (data?.rows || []).map(r => ({ ...r, company: r.customer }));
+  const drill = {
+    basis: `${describePeriod(range)} · ${basis === "banked" ? "Banked date" : "Received date"} · same customer and payment method as this report.`,
+    columns: ["date", "company", "invoice_number", "order_num", "method", "reference", "banked_date"],
+    amount: r => r.amount,
+  };
   const noRows = !loading && !error && data && data.rows.length === 0;
 
   return (
@@ -150,10 +158,11 @@ export default function PaymentsReceivedReport({ range, today, onRangeChange }) 
       {!loading && data && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 14 }}>
-            <StatCard label={basis === "banked" ? "Banked" : "Received"} value={kes(s.total)} sub={`${s.count} payment${s.count === 1 ? "" : "s"}`} mono />
-            <StatCard label="Average payment" value={kes(s.average)} mono />
-            <StatCard label="Largest payment" value={kes(s.largest)} mono />
-            {data.unbanked && <StatCard label="Received, not banked" value={kes(data.unbanked.total)} sub={`${data.unbanked.count} payment${data.unbanked.count === 1 ? "" : "s"}`} alert={data.unbanked.total > 0} mono />}
+            <DrillStat {...drill} label={basis === "banked" ? "Banked" : "Received"} value={kes(s.total)} figure={s.total} rows={drillRows} sub={`${s.count} payments`} mono />
+            <DrillStat {...drill} label="Average payment" value={kes(s.average)} figure={s.average} rows={drillRows} average mono />
+            <DrillStat {...drill} label="Largest payment" value={kes(s.largest)} figure={s.largest} rows={drillRows.filter(r => r.amount === s.largest).slice(0, 1)} mono />
+            {data.unbanked && <DrillStat {...drill} label="Received, not banked" value={kes(data.unbanked.total)} figure={data.unbanked.total}
+              rows={drillRows.filter(r => !r.banked_date)} alert={data.unbanked.total > 0} mono />}
           </div>
 
           {(data.reversed.count > 0 || data.excluded.count > 0) && (
@@ -170,8 +179,9 @@ export default function PaymentsReceivedReport({ range, today, onRangeChange }) 
           ) : (
             <>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 14, marginBottom: 6 }}>
-                <Breakdown title="By method" rows={data.byMethod} total={s.total} />
-                <Breakdown title="By customer" rows={data.byCustomer.slice(0, 8)} total={s.total} more={Math.max(0, data.byCustomer.length - 8)} />
+                <Breakdown title="By method" rows={data.byMethod} total={s.total} drill={drill} sources={r => drillRows.filter(p => p.method === r.name)} />
+                <Breakdown title="By customer" rows={data.byCustomer.slice(0, 8)} total={s.total} more={Math.max(0, data.byCustomer.length - 8)}
+                  drill={drill} sources={r => drillRows.filter(p => (p.customer_id || p.customer) === r.key)} />
               </div>
 
               <Panel>
@@ -232,7 +242,10 @@ export default function PaymentsReceivedReport({ range, today, onRangeChange }) 
   );
 }
 
-function Breakdown({ title, rows, total, more = 0 }) {
+function Breakdown({ title, rows, total, more = 0, drill, sources }) {
+  const [selected, setSelected] = useState(null);
+  const active = rows.find(r => (r.key || r.name) === selected);
+  const records = active ? sources(active).map(p => ({ ...p, key: p.id })) : [];
   return (
     <Panel>
       <PanelHead title={title} />
@@ -240,10 +253,13 @@ function Breakdown({ title, rows, total, more = 0 }) {
         {rows.map(r => {
           const pct = total > 0 ? Math.round((r.total / total) * 100) : 0;
           return (
-            <div key={r.name} style={{ padding: "8px 0", borderBottom: `1px solid ${C.line}` }}>
+            <div key={r.key || r.name} style={{ padding: "8px 0", borderBottom: `1px solid ${C.line}` }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13 }}>
                 <span style={{ fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
-                <span style={{ fontFamily: C.mono, whiteSpace: "nowrap" }}>{kes(r.total)} <span style={{ color: C.muted }}>· {pct}%</span></span>
+                <button type="button" onClick={() => setSelected(r.key || r.name)} aria-label={`Show payments for ${r.name}`}
+                  style={{ fontFamily: C.mono, whiteSpace: "nowrap", background: "none", border: 0, color: C.ink, cursor: "pointer", textDecoration: "underline" }}>
+                  {kes(r.total)} <span style={{ color: C.muted }}>· {pct}%</span>
+                </button>
               </div>
               <div style={{ height: 5, background: C.sunken, borderRadius: 3, marginTop: 6 }} aria-hidden="true">
                 <div style={{ width: `${pct}%`, height: "100%", background: C.coral, borderRadius: 3 }} />
@@ -253,6 +269,10 @@ function Breakdown({ title, rows, total, more = 0 }) {
         })}
         {more > 0 && <div style={{ fontSize: 12, color: C.muted, paddingTop: 8 }}>+ {more} more in the full list below</div>}
       </div>
+      {active && <DrillPanel figure={active.total} onClose={() => setSelected(null)} drill={{
+        title: active.name, basis: drill.basis, kind: "payments", amountLabel: "Amount", columns: drill.columns,
+        rows: records, total: records.reduce((n,p) => n + Math.round(p.amount * 100), 0) / 100, count: records.length,
+      }} />}
     </Panel>
   );
 }

@@ -49,6 +49,7 @@ const nextConfig = {
   // Next 15: outputFileTracingIncludes is a stable top-level option (was experimental).
   outputFileTracingIncludes: {
       '/api/reports/pdf':                      PDF_ROUTES_INCLUDES,
+      '/api/reports/account-statement/pdf':    PDF_ROUTES_INCLUDES,
       '/api/orders/[id]/delivery-note/pdf':    PDF_ROUTES_INCLUDES,
       '/api/orders/[id]/pnl/pdf':              PDF_ROUTES_INCLUDES,
       '/api/orders/[id]/invoice/pdf':          PDF_ROUTES_INCLUDES,

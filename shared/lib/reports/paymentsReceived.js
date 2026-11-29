@@ -90,6 +90,7 @@ export function buildPaymentsReport(payments, opts = {}) {
 
     rows.push({
       id: p.id,
+      orderId: p.order_id || null,
       date: day,
       payment_date: dateOnly(p.payment_date),
       banked_date: dateOnly(p.banked_date),
@@ -109,8 +110,8 @@ export function buildPaymentsReport(payments, opts = {}) {
   const byMethodArr = [...byMethod.entries()]
     .map(([name, b]) => ({ name, ...out(b) }))
     .sort((a, b) => b.total - a.total);
-  const byCustomerArr = [...byCustomer.values()]
-    .map(b => ({ name: b.name, ...out(b) }))
+  const byCustomerArr = [...byCustomer.entries()]
+    .map(([key, b]) => ({ key, name: b.name, ...out(b) }))
     .sort((a, b) => b.total - a.total);
   const byDayArr = [...byDay.entries()]
     .map(([date, b]) => ({ date, ...out(b) }))
