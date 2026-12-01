@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  TEMP_ROLES, canUseTemporaryWorkers, canManageTemporarySettings, canVoidApprovedSettlement, canMarkAttendance, validateAttendanceDays, ATTENDANCE_COLUMNS,
+  TEMP_ROLES, canUseTemporaryWorkers, canManageTemporarySettings, canVoidApprovedSettlement, canMarkAttendance, validateAttendanceDays, validateMissedOvertime, ATTENDANCE_COLUMNS,
   validateDeductionInput, mapTemporaryDbError, isUuid, isIsoDate, isFullName,
   ENGAGEMENT_COLUMNS, SETTLEMENT_COLUMNS, LINE_COLUMNS, DEDUCTION_COLUMNS, SHEET_COLUMNS, SETTINGS_COLUMNS, PAYOUT_ROW_COLUMNS,
   ENGAGEMENT_JOINS, SETTLEMENT_JOINS, OTHER_REASON_MIN_CHARS, overApprovalLimit, deductionNeedsAdmin,
@@ -182,4 +182,22 @@ test('validateAttendanceDays: overtime is an optional on/off flag that only a Fu
   assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 0.5, overtime: true }]), /only be added to a Full day/);
   assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 0, overtime: true }]), /only be added to a Full day/);
   for (const v of ['true', 1, 'yes', {}]) assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 1, overtime: v }]), /on or off/, String(v));
+});
+
+test('validateMissedOvertime: day ids and a reason only; never an amount', () => {
+  const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
+  assert.deepEqual(validateMissedOvertime({ attendance_ids: [A, A, B], reason: '  Worked late  ', amount: 5000 }), { attendance_ids: [A, B], reason: 'Worked late' });
+  assert.match(validateMissedOvertime({ reason: 'Worked late' }).error, /at least one day/);
+  assert.match(validateMissedOvertime({ attendance_ids: [], reason: 'Worked late' }).error, /at least one day/);
+  assert.match(validateMissedOvertime({ attendance_ids: ['x'], reason: 'Worked late' }).error, /Invalid day/);
+  assert.match(validateMissedOvertime({ attendance_ids: [A], reason: 'no' }).error, /reason/);
+  assert.match(validateMissedOvertime({ attendance_ids: [A], reason: 'x'.repeat(501) }).error, /too long/);
+  assert.match(validateMissedOvertime({ attendance_ids: Array.from({ length: 32 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`), reason: 'Worked late' }).error, /at most 31/);
+  assert.equal('amount' in validateMissedOvertime({ attendance_ids: [A], reason: 'Worked late', amount: 1 }), false);
+});
+
+test('settlement and line column lists expose the top-up fields (and nothing wider)', () => {
+  assert.match(SETTLEMENT_COLUMNS, /topup_of/);
+  assert.match(LINE_COLUMNS, /line_type/); assert.match(LINE_COLUMNS, /topup_reason/);
+  assert.doesNotMatch(LINE_COLUMNS, /added_by/);
 });

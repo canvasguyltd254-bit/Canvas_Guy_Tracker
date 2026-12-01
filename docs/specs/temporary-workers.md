@@ -516,3 +516,30 @@ Requested by the workshop: settlements had deductions but no way to add overtime
 - **Corrections.** Attendance rows stay immutable. Adding or removing overtime voids the old row and writes a new one (history kept; the void reason says
   "Changed from Full to Full + overtime"). This is blocked while the day is in an active settlement: void the draft settlement, correct the day, prepare again.
 - **Deploy order.** Apply the migration BEFORE deploying the code (the new screens select the new columns).
+
+## Missed-overtime top-up (`temporary_workers_overtime_topup.sql`, 2026-12)
+
+**Problem.** A Full day was settled without its overtime flag. Attendance is immutable once in a settlement, and reopening the engagement would make the base days payable again. So the fix never touches attendance or the engagement.
+
+**Who and how.** Admin only. `add_missed_overtime(settlement, attendance_ids, reason)`; the amount is always the fixed overtime rate (`temporary_worker_settings.overtime_rate_kes`) × days. No hours, no typed amounts (the API ignores any). `missed_overtime_options(settlement)` tells the UI the mode, the rate and the eligible days.
+
+| Settlement is | What happens |
+|---|---|
+| draft | Overtime lines (`line_type = 'overtime_topup'`, `added_by`, `topup_reason`) are added to the draft; overtime, gross and net move with them. Normal approval follows. |
+| approved (on a sheet or not) | Refused with guidance. Nothing changes under an approval or a payout sheet. Confirm no cash was handed over and cancel the sheet; void the settlement; prepare it again; add the overtime to the new draft. |
+| paid | Original is not touched (verified byte-for-byte in tests). A separate draft settlement of `kind = 'overtime_topup'`, `topup_of = original`, base 0, is created and follows approve, payout sheet, ChatPesa export and match like any other. |
+| voided / a top-up itself | Refused. |
+
+**Eligible days.** An active Full day with a live base line in the settlement, that did not already carry an overtime flag, and has no active top-up line.
+
+**Database guarantees.**
+- Unique active top-up line per attendance day (`uq_twl_attendance_topup_active`); base-line uniqueness is now scoped to `line_type = 'base'`. Voiding an unpaid top-up frees its days.
+- The line guard re-checks at insert: Full day, no earlier overtime, a live base line exists. Direct inserts that bypass the RPC fail.
+- The settlement figures guard stays strict. The only relaxation is a transaction-local flag set by the RPC on a draft, and even then overtime/gross must equal the sum of the lines.
+- Approval: whoever added overtime (or prepared the top-up) can never approve it, admin or not, and the admin override does not apply to this rule. The usual rules (preparer, day markers, limits) still apply. The ChatPesa export/match rules separate the exporter from the preparer as for any settlement.
+
+**Known limit.** There is no rate history. The amount snapshotted is the *current* overtime rate; if the rate changed after the days were worked, the admin sees the rate in the panel before submitting but the database cannot tell which rate applied on those days.
+
+**UI.** Settlement modal, admin only: "Add missed overtime" (day chips, reason, live total) for drafts and paid settlements; guidance box for approved ones; top-up settlements are labelled and offer nothing further.
+
+**Deploy order.** `temporary_workers_overtime.sql`, then `temporary_workers_overtime_topup.sql`, then the code. Staging first.

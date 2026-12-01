@@ -72,6 +72,13 @@ const route = (method, url, body) => {
   }
   if (p.endsWith('/temporary/settlements') && method === 'POST' && backend.refuseEng && body.engagement_id === backend.refuseEng) return { __status: 422, error: 'Your approver is blocked' };
   if (p.endsWith('/temporary/settlements') && method === 'GET') { const st = u.searchParams.get('status'); return { settlements: st ? backend.settlements.filter(x => x.status === st) : backend.settlements }; }
+  if (/\/settlements\/[^/]+\/overtime$/.test(p)) {
+    if (method === 'GET') return { data: backend.otOptions || { mode: 'none', rate: 200, days: [] } };
+    backend.otPosts = (backend.otPosts || []).concat([body]);
+    if (backend.otRefuse) return { __status: 422, error: backend.otRefuse };
+    backend.otOptions = { ...backend.otOptions, days: backend.otOptions.days.filter(d => !body.attendance_ids.includes(d.attendance_id)) };
+    return { data: { mode: backend.otOptions.mode, added: body.attendance_ids.length * 200, days: body.attendance_ids.length } };
+  }
   if (/\/settlements\/[^/]+$/.test(p) && method === 'GET') { const id = p.split('/').pop(); const s = backend.settlements.find(x => x.id === id); return { settlement: s, lines: (backend.lines || [{ id: 'l1', work_date: '2026-11-02', attendance_units: 1, base_amount: 4000, overtime_amount: 0, sunday_amount: 0, line_amount: 4000, active: true }]), deductions: backend.deductions[id] || [] }; }
   if (p.endsWith('/payout-sheets') && method === 'GET') return { sheets: backend.sheets };
   if (/\/payout-sheets\/[^/]+$/.test(p) && method === 'GET') return { sheet: backend.sheets[0], settlements: backend.sheetSettlements, deductions: [], rows: backend.sheetRows || [] };
@@ -481,6 +488,50 @@ const otLines = [{ id: 'l1', work_date: '2026-11-02', attendance_units: 1, base_
 await mount('head_of_sales', { lines: otLines, settlements: [settlement({ base_amount: 2000, overtime_amount: 200, gross_amount: 2200, net_amount: 2200 })] }); await tab('Settlements'); await click(byText('button', 'Open'));
 ok('overtime shows as its own summary figure and per day (200 on the first day, a dash on the second)', q('div', dialog()).some(d => /^Overtime/.test(d.textContent) && /KES 200/.test(d.textContent)) && /1,200/.test(dialog().textContent) && q('tbody tr', dialog())[0].textContent.includes('200') && /—/.test(q('tbody tr', dialog())[1].textContent));
 await unmount();
+
+// ── missed overtime top-up (admin only) ──
+const OTD = [{ attendance_id: '00000000-0000-4000-8000-000000000001', work_date: '2026-11-02' }, { attendance_id: '00000000-0000-4000-8000-000000000002', work_date: '2026-11-03' }, { attendance_id: '00000000-0000-4000-8000-000000000003', work_date: '2026-11-04' }];
+{
+  const openFirst = async (role, over) => { await mount(role, over); await tab('Settlements'); await click(byText('button', 'Open')); };
+  await openFirst('head_of_sales', { otOptions: { mode: 'fold', rate: 200, days: OTD }, settlements: [settlement({ status: 'draft' })] });
+  ok('head of sales never sees the missed-overtime panel and no options call is made', !/Add missed overtime/.test(dialog().textContent) && !calls.some(c => /\/overtime/.test(c.url))); await unmount();
+
+  await openFirst('admin', { otOptions: { mode: 'fold', rate: 200, days: OTD }, settlements: [settlement({ status: 'draft' })] });
+  ok('admin on a draft sees the panel with the fixed rate and no amount field', /Add missed overtime/.test(dialog().textContent) && /KES 200 per day/.test(dialog().textContent) && !q('input[inputmode=decimal]', dialog()).some(i => /overtime/i.test(i.placeholder || '')));
+  ok('draft wording: added to this draft, engagement not reopened', /added to this draft/.test(dialog().textContent) && /not reopened/.test(dialog().textContent));
+  const submitBtn = () => byText('button', 'Add overtime to this draft', dialog());
+  ok('submit is disabled until days and a reason are given', submitBtn().disabled);
+  await click(exactBtn('02 Nov 2026', dialog()) || q('button', dialog()).find(b => /02 Nov/.test(b.textContent)));
+  await click(q('button', dialog()).find(b => /03 Nov/.test(b.textContent)));
+  ok('live total: 2 days · KES 400', /2 days · KES 400/.test(dialog().textContent), dialog().textContent.slice(-200));
+  ok('still disabled without a reason', submitBtn().disabled);
+  const reasonIn = q('input', dialog()).find(i => /Worked late/.test(i.placeholder || ''));
+  await type(reasonIn, 'hi'); ok('a too-short reason keeps it disabled', submitBtn().disabled);
+  await type(reasonIn, 'Worked late, flag not set');
+  ok('enabled with days and a reason', !submitBtn().disabled);
+  await click(submitBtn());
+  const post = calls.find(c => c.method === 'POST' && /\/overtime$/.test(c.url));
+  ok('POST carries only the day ids and the reason (no amount, no hours)', post && JSON.stringify(Object.keys(post.body).sort()) === '["attendance_ids","reason"]' && post.body.attendance_ids.join() === '00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000002' && post.body.reason === 'Worked late, flag not set', JSON.stringify(post));
+  ok('success message says someone else must approve the new total', /Someone else must approve the new total/.test(dialog().textContent));
+  ok('submitted days are no longer offered', !q('button', dialog()).some(b => /0[23] Nov/.test(b.textContent)) && q('button', dialog()).some(b => /04 Nov/.test(b.textContent)));
+  await unmount();
+
+  await openFirst('admin', { otOptions: { mode: 'fold', rate: 200, days: OTD }, otRefuse: 'Every chosen day must be a Full day in this settlement that has no overtime yet', settlements: [settlement({ status: 'draft' })] });
+  await click(q('button', dialog()).find(b => /02 Nov/.test(b.textContent)));
+  await type(q('input', dialog()).find(i => /Worked late/.test(i.placeholder || '')), 'Worked late, flag not set');
+  await click(byText('button', 'Add overtime to this draft', dialog()));
+  ok('a database refusal is shown to the admin', /Every chosen day must be a Full day/.test(dialog().textContent)); await unmount();
+
+  await openFirst('admin', { otOptions: { mode: 'topup', rate: 200, days: OTD }, settlements: [settlement({ status: 'paid', paid_at: '2026-12-01T08:00:00Z' })] });
+  ok('paid: says the settlement stays unchanged and a separate settlement is created', /stays unchanged/.test(dialog().textContent) && /separate overtime-only settlement/.test(dialog().textContent));
+  ok('paid: the button says Create overtime top-up', !!byText('button', 'Create overtime top-up', dialog())); await unmount();
+
+  await openFirst('admin', { otOptions: { mode: 'blocked', rate: 200, days: [] }, settlements: [settlement({ status: 'approved', approved_by_role: 'admin', approved_at: '2026-12-01T08:00:00Z', payout_sheet_id: 'ps1' })] });
+  ok('approved: guidance only (cancel sheet if no cash handed over, void, re-prepare), no form', /confirm that no cash was handed over/.test(dialog().textContent) && /void this settlement, prepare it again/.test(dialog().textContent) && !byText('button', 'Add overtime to this draft', dialog()) && !q('button', dialog()).some(b => /Create overtime top-up/.test(b.textContent))); await unmount();
+
+  await openFirst('admin', { otOptions: { mode: 'none', rate: 200, days: [] }, settlements: [settlement({ status: 'paid', kind: 'overtime_topup', topup_of: 's0', paid_at: '2026-12-01T08:00:00Z' })] });
+  ok('a top-up settlement is labelled and offers no further top-up', /overtime-only top-up/.test(dialog().textContent) && !/Add missed overtime/.test(dialog().textContent)); await unmount();
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

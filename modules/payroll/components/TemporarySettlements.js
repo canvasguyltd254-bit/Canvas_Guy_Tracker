@@ -8,7 +8,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { C } from '@/shared/ui/ds';
 import {
   canVoidApprovedSettlement, canApprovePayoutSheet, canExportPayoutSheet, canReleasePayoutRows, overApprovalLimit, deductionNeedsAdmin,
-  validateDeductionInput, DEDUCTION_TYPES, OTHER_REASON_MIN_CHARS,
+  validateDeductionInput, validateMissedOvertime, DEDUCTION_TYPES, OTHER_REASON_MIN_CHARS,
 } from '@/shared/lib/payroll/temporaryAccess';
 import {
   api, fmt, fmtD, fmtDT, inputStyle, Badge, AdminBadge, Spinner, Banner, Empty, Modal, Field, Btn, th, td, num, Table,
@@ -85,6 +85,69 @@ function nextStep(s, { unapproved, canApprove, isAdmin, needsAdmin, iPrepared })
   return 'Nothing. This settlement was voided and its days can be settled again.';
 }
 
+// Admin-only: add overtime that was missed when the days were marked. Never reopens the engagement; never re-pays base days.
+function MissedOvertime({ settlementId, onChanged }) {
+  const [o, setO] = useState(null);
+  const [picked, setPicked] = useState([]);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const loadOptions = useCallback(async () => {
+    const r = await api('GET', `/api/payroll/temporary/settlements/${settlementId}/overtime`);
+    if (r.ok) setO(r.data.data); else setError(r.error);
+  }, [settlementId]);
+  useEffect(() => { loadOptions(); }, [loadOptions]);
+  if (error && !o) return <Banner message={error} onDismiss={() => setError('')} />;
+  if (!o || !o.mode) return null;
+  if (o.mode === 'blocked') {
+    return (
+      <div data-testid="missed-overtime-blocked" style={{ margin: '12px 0', background: C.bg, borderRadius: 9, padding: 12, fontSize: 12 }}>
+        <strong>Overtime missed?</strong> An approved settlement cannot be changed. If it is on a payout sheet, first confirm that no cash was handed over and cancel the sheet.
+        Then void this settlement, prepare it again, and add the overtime to the new draft. It then goes through approval again.
+      </div>);
+  }
+  if (o.mode === 'none') return null;
+  if (!Array.isArray(o.days) || !o.days.length) return done ? <Banner tone="info" message={done} /> : null;
+  const total = picked.length * Number(o.rate);
+  const toggle = (id) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
+  const v = validateMissedOvertime({ attendance_ids: picked, reason });
+  const submit = async () => {
+    setBusy(true); setError('');
+    const r = await api('POST', `/api/payroll/temporary/settlements/${settlementId}/overtime`, { attendance_ids: picked, reason });
+    setBusy(false);
+    if (!r.ok) { setError(r.error); return; }
+    setPicked([]); setReason('');
+    setDone(o.mode === 'topup' ? 'Overtime top-up created as a draft. Find it under Settlements (Draft); someone else must approve it.' : `Overtime of KES ${fmt(r.data.data.added)} added to this draft. Someone else must approve the new total.`);
+    await loadOptions();
+    await onChanged?.();
+  };
+  return (
+    <div data-testid="missed-overtime" style={{ margin: '12px 0', border: `1px solid ${C.line}`, borderRadius: 9, padding: 12 }}>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Add missed overtime</div>
+      <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>
+        {o.mode === 'topup'
+          ? 'This settlement is paid and stays unchanged. A separate overtime-only settlement will be created for approval and payment.'
+          : 'The overtime is added to this draft. The engagement is not reopened and the days are not paid again.'}
+        {' '}Fixed rate: KES {fmt(o.rate)} per day (no hours, no custom amounts).
+      </div>
+      <Banner message={error} onDismiss={() => setError('')} />
+      {done && <Banner tone="info" message={done} />}
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+        {o.days.map(d => {
+          const on = picked.includes(d.attendance_id);
+          return <Btn key={d.attendance_id} small variant={on ? 'success' : 'secondary'} onClick={() => toggle(d.attendance_id)}>{on ? '✓ ' : ''}{fmtD(d.work_date)}</Btn>;
+        })}
+        <Btn small variant="secondary" onClick={() => setPicked(picked.length === o.days.length ? [] : o.days.map(d => d.attendance_id))}>{picked.length === o.days.length ? 'Clear' : 'All days'}</Btn>
+      </div>
+      <Field label="Why was it missed?" required><input style={inputStyle} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Worked late on these days; flag not set when marked" /></Field>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <Btn disabled={!!v.error} loading={busy} onClick={submit}>{o.mode === 'topup' ? 'Create overtime top-up' : 'Add overtime to this draft'}</Btn>
+        <span style={{ fontSize: 12 }}>{picked.length} day{picked.length === 1 ? '' : 's'} · <strong>KES {fmt(total)}</strong></span>
+      </div>
+    </div>);
+}
+
 function SettlementModal({ id, role, userId, settings, onClose, onChanged, onOpenSheet }) {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
@@ -148,9 +211,13 @@ function SettlementModal({ id, role, userId, settings, onClose, onChanged, onOpe
         <thead><tr><th style={th}>Date</th><th style={{ ...th, ...num }}>Days</th><th style={{ ...th, ...num }}>Overtime</th><th style={{ ...th, ...num }}>Amount</th></tr></thead>
         <tbody>{d.lines.map(l => (
           <tr key={l.id} style={{ opacity: l.active ? 1 : 0.45 }}>
-            <td style={td}>{fmtD(l.work_date)}</td><td style={{ ...td, ...num }}>{fmt(l.attendance_units)}</td><td style={{ ...td, ...num }}>{Number(l.overtime_amount) > 0 ? fmt(l.overtime_amount) : '—'}</td><td style={{ ...td, ...num }}>{fmt(l.line_amount)}</td>
+            <td style={td}>{fmtD(l.work_date)}{l.line_type === 'overtime_topup' && <div style={{ fontSize: 11, color: C.muted }} title={l.topup_reason}>overtime added later</div>}</td><td style={{ ...td, ...num }}>{l.line_type === 'overtime_topup' ? '—' : fmt(l.attendance_units)}</td><td style={{ ...td, ...num }}>{Number(l.overtime_amount) > 0 ? fmt(l.overtime_amount) : '—'}</td><td style={{ ...td, ...num }}>{fmt(l.line_amount)}</td>
           </tr>))}</tbody>
       </Table>
+
+      {s.kind === 'overtime_topup' && <Banner tone="info" message="This is an overtime-only top-up for days that were already settled and paid. The original settlement is unchanged." />}
+      {isAdmin && s.kind !== 'overtime_topup' && s.status !== 'voided' && (
+        <MissedOvertime key={s.id} settlementId={id} onChanged={async () => { await load(); onChanged?.(); }} />)}
 
       <h4 style={{ margin: '16px 0 6px', fontSize: 13 }}>Deductions</h4>
       {d.deductions.length === 0 ? <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>No deductions. Only operational deductions are allowed; statutory deductions do not apply to temporary workers.</div> : (

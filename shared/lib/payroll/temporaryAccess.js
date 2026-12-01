@@ -41,10 +41,10 @@ export const SETTLEMENT_COLUMNS =
   'id, settlement_num, engagement_id, employee_id, period_start, period_end, cutoff_date, units_included, base_amount, overtime_amount, ' +
   'sunday_amount, gross_amount, deductions_total, net_amount, kind, reason, status, prepared_by, prepared_at, approved_by, approved_at, ' +
   'approved_by_role, approval_override, override_reason, payout_sheet_id, paid_by, paid_at, received_by_full_name, payment_note, ' +
-  'voided_by, voided_at, void_reason';
+  'voided_by, voided_at, void_reason, topup_of';
 export const SETTLEMENT_JOINS = 'employees(name, employee_num), temporary_worker_engagements(engagement_num)';
 // The paying side sees the day, how much of a day, and the amount. No job, stage or task (that is Production's business).
-export const LINE_COLUMNS = 'id, settlement_id, attendance_id, work_date, attendance_units, overtime_amount, line_amount, active';
+export const LINE_COLUMNS = 'id, settlement_id, attendance_id, work_date, attendance_units, overtime_amount, line_amount, active, line_type, topup_reason';
 export const ATTENDANCE_COLUMNS = 'id, engagement_id, work_date, units, overtime_amount, marked_by, marked_at';
 export const DEDUCTION_COLUMNS =
   'id, settlement_id, deduction_type, amount, reason, evidence_ref, recorded_by, recorded_at, approved_by, approved_at, ' +
@@ -124,7 +124,7 @@ export function mapTemporaryDbError(error) {
   }
   // The migration has not been applied (or Supabase has not reloaded its schema cache since): say so plainly.
   if (['42P01', '42883', '42703', 'PGRST200', 'PGRST202', 'PGRST205'].includes(code)) {
-    return { status: 503, body: { error: 'Temporary workers is not set up on this database yet. An administrator must run the temporary_workers_stage1, temporary_workers_stage1b, temporary_workers_stage1c, temporary_workers_stage2 and temporary_workers_stage3 migrations (in that order), then reload the Supabase schema cache.', code: 'SETUP_INCOMPLETE' } };
+    return { status: 503, body: { error: 'Temporary workers is not set up on this database yet. An administrator must run the temporary_workers_stage1, temporary_workers_stage1b, temporary_workers_stage1c, temporary_workers_stage2 and temporary_workers_stage3 migrations (in that order; plus temporary_workers_overtime and temporary_workers_overtime_topup where those features are used), then reload the Supabase schema cache.', code: 'SETUP_INCOMPLETE' } };
   }
   if (code === '23505') return { status: 409, body: { error: 'That already exists or was changed by someone else. Refresh and try again.', code: 'CONFLICT' } };
   if (code.startsWith('23')) return { status: 409, body: { error: 'That change is not allowed in the current state.', code: 'NOT_ALLOWED' } };
@@ -147,6 +147,20 @@ export function deductionNeedsAdmin(settings, deduction, activeTotal, gross) {
   if (!settings) return true;
   return Number(deduction.amount) > Number(settings.deduction_single_limit_kes)
     || Number(activeTotal) > Number(gross) * Number(settings.deduction_total_pct) / 100;
+}
+
+// ── Missed-overtime top-up input ──────────────────────────────────────────────
+export const MISSED_OVERTIME_REASON_MIN = 5;
+/** Returns { attendance_ids, reason } (cleaned) or { error }. Amounts are never accepted: the database uses the fixed overtime rate. */
+export function validateMissedOvertime(body) {
+  const ids = Array.isArray(body?.attendance_ids) ? [...new Set(body.attendance_ids.map(String))] : [];
+  if (ids.length === 0) return { error: 'Choose at least one day.' };
+  if (ids.length > 31) return { error: 'Choose at most 31 days at a time.' };
+  if (ids.some(id => !isUuid(id))) return { error: 'Invalid day selection.' };
+  const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+  if (reason.length < MISSED_OVERTIME_REASON_MIN) return { error: `Give a reason (at least ${MISSED_OVERTIME_REASON_MIN} characters).` };
+  if (reason.length > 500) return { error: 'The reason is too long (500 characters at most).' };
+  return { attendance_ids: ids, reason };
 }
 
 // ── Attendance input ──────────────────────────────────────────────────────────
