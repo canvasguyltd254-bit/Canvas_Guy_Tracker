@@ -162,7 +162,9 @@ for (const [label, days, re] of [
   ['no days', [], /at least one day/], ['not a list', 'x', /at least one day/], ['a bad date', [{ date: '10/11/2026', units: 1 }], /valid date/],
   ['Feb 30', [{ date: '2026-02-30', units: 1 }], /valid date/], ['units 0.75', [{ date: '2026-11-10', units: 0.75 }], /Full, Half or cleared/],
   ['units as text', [{ date: '2026-11-10', units: '1' }], /Full, Half or cleared/], ['a repeated day', [{ date: '2026-11-10', units: 1 }, { date: '2026-11-10', units: 0.5 }], /listed twice/],
-  ['63 days', Array.from({ length: 63 }, () => ({ date: '2026-11-10', units: 1 })), /at most 62/]])
+  ['63 days', Array.from({ length: 63 }, () => ({ date: '2026-11-10', units: 1 })), /at most 62/],
+  ['overtime on a half day', [{ date: '2026-11-10', units: 0.5, overtime: true }], /only be added to a Full day/],
+  ['overtime as text', [{ date: '2026-11-10', units: 1, overtime: 'true' }], /on or off/]])
   await invalid(`attendance: ${label}`, () => R.attendance.POST(req('POST', { days }), P()), re);
 await invalid('attendance: bad engagement id', () => R.attendance.POST(req('POST', { days: [{ date: '2026-11-10', units: 1 }] }), P('nope')), /id/);
 await invalid('settlement kind', () => R.settlements.POST(req('POST', { engagement_id: ID, cutoff_date: '2026-11-30', kind: 'whenever' })), /kind/);
@@ -196,6 +198,10 @@ await invalid('malformed JSON body is treated as empty', () => R.settlement.PATC
     const c = calls.rpc[0];
     ok('mark attendance -> mark_temporary_attendance with exactly date and units per day', c && c.name === 'mark_temporary_attendance' && c.args.p_engagement === ID
       && JSON.stringify(c.args.p_days) === JSON.stringify([{ date: '2026-11-10', units: 1 }, { date: '2026-11-11', units: 0.5 }]), JSON.stringify(c));
+    reset('head_of_sales'); await run(() => R.attendance.POST(req('POST', { days: [{ date: '2026-11-10', units: 1, overtime: true }, { date: '2026-11-11', units: 1, overtime: false, overtime_amount: 99999 }, { date: '2026-11-12', units: 1 }] }), P()));
+    ok('overtime is forwarded only as a boolean flag (never an amount), and only when the caller set it',
+      JSON.stringify(calls.rpc[0].args.p_days) === JSON.stringify([{ date: '2026-11-10', units: 1, overtime: true }, { date: '2026-11-11', units: 1, overtime: false }, { date: '2026-11-12', units: 1 }]), JSON.stringify(calls.rpc[0]?.args));
+    reset('production_manager'); await run(() => R.attendance.POST(req('POST', { days: [{ date: '2026-11-10', units: 1, marked_by: 'evil' }, { date: '2026-11-11', units: 0.5 }], p_actor: 'evil', p_role: 'admin', role: 'admin' }), P()));
     ok('mark attendance: actor and role come from the session, never the body', c && c.args.p_role === 'production_manager' && c.args.p_actor !== 'evil');
     reset('production_staff'); const r2 = await run(() => R.attendance.POST(req('POST', { days: [{ date: '2026-11-10', units: 1 }] }), P()));
     ok('mark attendance: production_staff gets 403 and nothing is called', r2.status === 403 && calls.rpc.length === 0);
@@ -231,6 +237,12 @@ await invalid('malformed JSON body is treated as empty', () => R.settlement.PATC
   ok('settings PATCH: production manager is 403', r.status === 403 && calls.rpc.length === 0);
   reset('admin'); r = await run(() => R.settings.PATCH(req('PATCH', { admin_approval_limit_kes: 15000, deduction_total_pct: 20, damage_deductions_enabled: false })));
   ok('settings PATCH: admin passes only known fields', r.status === 200 && calls.rpc[0].args.p_changes.admin_approval_limit_kes === 15000 && calls.rpc[0].args.p_changes.damage_deductions_enabled === false);
+  reset('admin'); r = await run(() => R.settings.PATCH(req('PATCH', { overtime_rate_kes: 250 })));
+  ok('settings PATCH: the overtime amount is accepted from an admin', r.status === 200 && calls.rpc[0].args.p_changes.overtime_rate_kes === 250);
+  reset('admin'); r = await run(() => R.settings.PATCH(req('PATCH', { overtime_rate_kes: -1 })));
+  ok('settings PATCH: a negative overtime amount is rejected before the database', r.status === 400 && calls.rpc.length === 0);
+  reset('head_of_sales'); r = await run(() => R.settings.PATCH(req('PATCH', { overtime_rate_kes: 250 })));
+  ok('settings PATCH: head of sales cannot change the overtime amount', r.status === 403 && calls.rpc.length === 0);
   reset('admin'); await run(() => R.settings.PATCH(req('PATCH', { admin_approval_limit_kes: null })));
   ok('settings PATCH: a NULL limit is passed through (fail-closed state)', calls.rpc[0].args.p_changes.admin_approval_limit_kes === null);
   reset('admin'); await run(() => R.settings.PATCH(req('PATCH', { updated_by: ID2, id: false, admin_approval_limit_kes: 'abc' })));

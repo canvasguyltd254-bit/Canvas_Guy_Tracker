@@ -230,6 +230,7 @@ function DaysPresent({ e, role, days, busy, onMark }) {
   const [showAll, setShowAll] = useState(false);
   const editable = e.status === 'active' && canMarkAttendance(role);
   const byDate = Object.fromEntries((days || []).map(d => [d.work_date, Number(d.units)]));
+  const otByDate = Object.fromEntries((days || []).map(d => [d.work_date, Number(d.overtime_amount) > 0]));
   const total = (days || []).reduce((n, d) => n + Number(d.units), 0);
   const rows = editable ? datesBetween(e.start_date, todayISO()) : [...(days || [])].map(d => d.work_date).sort().reverse();
   const shown = showAll ? rows : rows.slice(0, SHOW_RECENT);
@@ -239,7 +240,7 @@ function DaysPresent({ e, role, days, busy, onMark }) {
     <div data-testid="days-present">
       <h4 style={{ margin: '8px 0 4px', fontSize: 13 }}>Days present · <span data-testid="days-total">{fmt(total)}</span> marked</h4>
       <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>
-        {editable ? 'Mark each day the worker came to work on this project. Full = a whole day, Half = half a day. Tap Absent to clear a day marked by mistake.' : 'The days marked present on this engagement.'}
+        {editable ? 'Mark each day the worker came to work on this project. Full = a whole day, Half = half a day. On a Full day, tap Overtime if they worked overtime (a fixed amount is added). Tap Absent to clear a day marked by mistake.' : 'The days marked present on this engagement.'}
       </div>
       {!days ? <Spinner /> : rows.length === 0 ? (
         <Empty>{editable ? `The first day can be marked on ${fmtD(e.start_date)}.` : 'No days were marked.'}</Empty>
@@ -247,13 +248,17 @@ function DaysPresent({ e, role, days, busy, onMark }) {
         <div style={{ maxHeight: 300, overflowY: 'auto', border: `1px solid ${C.line}`, borderRadius: 9 }}>
           {shown.map(date => {
             const u = byDate[date] || 0;
+            const ot = !!otByDate[date];
             return (
               <div key={date} data-day={date} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: `1px solid ${C.line}`, background: u ? C.greenBg : 'transparent' }}>
-                <span style={{ fontSize: 13, fontWeight: u ? 700 : 400 }}>{dayLabel(date)}</span>
+                <span style={{ fontSize: 13, fontWeight: u ? 700 : 400 }}>{dayLabel(date)}{ot && <> <Badge label="overtime" tone={['#fff5d9', '#96620a']} /></>}</span>
                 {editable ? (
                   <span role="group" aria-label={`Attendance for ${dayLabel(date)}`} style={{ display: 'inline-flex', gap: 6 }}>
                     {[['Absent', 0], ['Half', HALF], ['Full', FULL]].map(([label, v]) => (
                       <button key={label} type="button" aria-pressed={u === v} disabled={busy === date} style={btn(u === v)} onClick={() => { if (u !== v) onMark(date, v); }}>{label}</button>))}
+                    {u === FULL && (
+                      <button type="button" aria-pressed={ot} aria-label={`Overtime for ${dayLabel(date)}`} disabled={busy === date} style={{ ...btn(ot), minWidth: 84 }}
+                        title="Adds the fixed overtime amount for this day" onClick={() => onMark(date, FULL, !ot)}>{ot ? '✓ Overtime' : '+ Overtime'}</button>)}
                   </span>
                 ) : <Badge label={u === HALF ? 'half day' : 'full day'} tone={['#dcfce7', '#166534']} />}
               </div>);
@@ -279,9 +284,10 @@ function EngagementModal({ e, role, onClose, onChanged, onSettle }) {
   }, [e.id]);
   useEffect(() => { loadDays(); }, [loadDays]);
 
-  const markDay = async (date, units) => {
+  const markDay = async (date, units, overtime) => {
     setBusy(date); setError(''); setMsg('');
-    const r = await api('POST', `/api/payroll/temporary/engagements/${e.id}/attendance`, { days: [{ date, units }] });
+    const day = overtime === undefined ? { date, units } : { date, units, overtime };
+    const r = await api('POST', `/api/payroll/temporary/engagements/${e.id}/attendance`, { days: [day] });
     setBusy('');
     if (!r.ok) { setError(r.error); return; }
     await loadDays(); onChanged();
@@ -305,7 +311,7 @@ function EngagementModal({ e, role, onClose, onChanged, onSettle }) {
       </div>
       {e.close_reason && <Banner tone="info" message={`Closed ${fmtD(e.closed_at)}: ${e.close_reason}`} />}
       {e.due?.max_days_reached && <Banner tone="warn" message={maxDaysMessage(e.due)} />}
-      {e.due && <div style={{ fontSize: 13, marginBottom: 12 }}>Marked, unsettled: <strong>{fmt(e.due.eligible_units)}</strong> day(s) · KES <strong>{fmt(e.due.eligible_gross)}</strong>{e.due.due ? ' — due for payment' : ''}</div>}
+      {e.due && <div style={{ fontSize: 13, marginBottom: 12 }}>Marked, unsettled: <strong>{fmt(e.due.eligible_units)}</strong> day(s) · KES <strong>{fmt(e.due.eligible_gross)}</strong>{Number(e.due.eligible_overtime) > 0 ? ` (includes KES ${fmt(e.due.eligible_overtime)} overtime)` : ''}{e.due.due ? ' — due for payment' : ''}</div>}
 
       {e.status !== 'planned' && <DaysPresent e={e} role={role} days={days} busy={busy} onMark={markDay} />}
       {e.status === 'planned' && <div style={{ fontSize: 12, color: C.muted }}>Activate the engagement to start marking days.</div>}
@@ -350,7 +356,7 @@ function PrepareModal({ e, onClose, onPrepared }) {
   return (
     <Modal title={`Prepare settlement · ${e.employees?.name}`} onClose={onClose} width={500}>
       <Banner message={error} onDismiss={() => setError('')} />
-      <div style={{ fontSize: 13, marginBottom: 12 }}>Marked, unsettled: <strong>{fmt(units)}</strong> day(s) · KES <strong>{fmt(e.due?.eligible_gross)}</strong></div>
+      <div style={{ fontSize: 13, marginBottom: 12 }}>Marked, unsettled: <strong>{fmt(units)}</strong> day(s) · KES <strong>{fmt(e.due?.eligible_gross)}</strong>{Number(e.due?.eligible_overtime) > 0 ? ` (includes KES ${fmt(e.due.eligible_overtime)} overtime)` : ''}</div>
       <Field label="Type">
         {kinds.map(([k, l]) => <label key={k} style={{ display: 'flex', gap: 8, fontSize: 13, marginBottom: 6, opacity: k === 'threshold' && units < threshold ? 0.5 : 1 }}>
           <input type="radio" name="kind" checked={kind === k} disabled={k === 'threshold' && units < threshold} onChange={() => setKind(k)} /> {l}</label>)}
@@ -421,7 +427,7 @@ function DuePanel({ refreshKey, onChanged, onPrepared }) {
 // Limits (admin)
 // ════════════════════════════════════════════════════════════════
 function LimitsPanel({ settings, onSaved }) {
-  const blank = { admin_approval_limit_kes: '', settlement_threshold_units: '', rolling_window_days: '', deduction_single_limit_kes: '', deduction_total_pct: '', damage_deductions_enabled: true };
+  const blank = { admin_approval_limit_kes: '', settlement_threshold_units: '', rolling_window_days: '', deduction_single_limit_kes: '', deduction_total_pct: '', overtime_rate_kes: '', damage_deductions_enabled: true };
   const [f, setF] = useState(blank);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
@@ -429,7 +435,7 @@ function LimitsPanel({ settings, onSaved }) {
   useEffect(() => {
     if (settings) setF({
       admin_approval_limit_kes: settings.admin_approval_limit_kes ?? '', settlement_threshold_units: settings.settlement_threshold_units, rolling_window_days: settings.rolling_window_days,
-      deduction_single_limit_kes: settings.deduction_single_limit_kes, deduction_total_pct: settings.deduction_total_pct, damage_deductions_enabled: settings.damage_deductions_enabled,
+      deduction_single_limit_kes: settings.deduction_single_limit_kes, deduction_total_pct: settings.deduction_total_pct, overtime_rate_kes: settings.overtime_rate_kes ?? 200, damage_deductions_enabled: settings.damage_deductions_enabled,
     });
   }, [settings]);
   const field = (k, label, hint) => <Field label={label} hint={hint}><input style={inputStyle} inputMode="decimal" value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>;
@@ -441,6 +447,7 @@ function LimitsPanel({ settings, onSaved }) {
       {settings && settings.admin_approval_limit_kes === null && <Banner tone="warn" message="No limit is set: only an admin can approve right now." />}
       {field('settlement_threshold_units', 'Settlement threshold (days marked)')}
       {field('rolling_window_days', 'Split-payment window (days)', 'A worker’s other approved settlements in this window count towards the limit.')}
+      {field('overtime_rate_kes', 'Overtime amount per day (KES)', 'Added to a Full day marked as overtime. Fixed when the day is marked, so changing it later does not alter days already recorded.')}
       {field('deduction_single_limit_kes', 'Single deduction needing an admin (KES)')}
       {field('deduction_total_pct', 'Total deductions needing an admin (% of gross)')}
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 14 }}>
@@ -451,7 +458,7 @@ function LimitsPanel({ settings, onSaved }) {
         const body = {
           admin_approval_limit_kes: f.admin_approval_limit_kes === '' ? null : Number(f.admin_approval_limit_kes),
           settlement_threshold_units: Number(f.settlement_threshold_units), rolling_window_days: Number(f.rolling_window_days),
-          deduction_single_limit_kes: Number(f.deduction_single_limit_kes), deduction_total_pct: Number(f.deduction_total_pct),
+          deduction_single_limit_kes: Number(f.deduction_single_limit_kes), deduction_total_pct: Number(f.deduction_total_pct), overtime_rate_kes: Number(f.overtime_rate_kes),
           damage_deductions_enabled: !!f.damage_deductions_enabled,
         };
         const r = await api('PATCH', '/api/payroll/temporary/settings', body); setSaving(false);

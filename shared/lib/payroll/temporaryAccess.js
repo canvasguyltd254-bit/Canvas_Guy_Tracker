@@ -44,8 +44,8 @@ export const SETTLEMENT_COLUMNS =
   'voided_by, voided_at, void_reason';
 export const SETTLEMENT_JOINS = 'employees(name, employee_num), temporary_worker_engagements(engagement_num)';
 // The paying side sees the day, how much of a day, and the amount. No job, stage or task (that is Production's business).
-export const LINE_COLUMNS = 'id, settlement_id, attendance_id, work_date, attendance_units, line_amount, active';
-export const ATTENDANCE_COLUMNS = 'id, engagement_id, work_date, units, marked_by, marked_at';
+export const LINE_COLUMNS = 'id, settlement_id, attendance_id, work_date, attendance_units, overtime_amount, line_amount, active';
+export const ATTENDANCE_COLUMNS = 'id, engagement_id, work_date, units, overtime_amount, marked_by, marked_at';
 export const DEDUCTION_COLUMNS =
   'id, settlement_id, deduction_type, amount, reason, evidence_ref, recorded_by, recorded_at, approved_by, approved_at, ' +
   'approved_by_role, worker_acknowledged_at, active, voided_by, voided_at, void_reason';
@@ -56,7 +56,7 @@ export const SHEET_COLUMNS =
 export const PAYOUT_ROW_COLUMNS =
   'id, sheet_id, settlement_id, amount, description, chatpesa_transaction_id, match_method, confirm_code, matched_at, released_at, release_reason';
 export const SETTINGS_COLUMNS =
-  'settlement_threshold_units, admin_approval_limit_kes, rolling_window_days, deduction_single_limit_kes, deduction_total_pct, damage_deductions_enabled, updated_at';
+  'settlement_threshold_units, admin_approval_limit_kes, rolling_window_days, deduction_single_limit_kes, deduction_total_pct, damage_deductions_enabled, overtime_rate_kes, updated_at';
 
 // ── Input rules (mirrors the database; the database stays the authority) ──────
 export const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -161,6 +161,8 @@ export function validateAttendanceDays(days) {
   for (const d of days) {
     if (!d || !isIsoDate(d.date)) return 'Every day needs a valid date.';
     if (!ATTENDANCE_UNITS.includes(d.units)) return 'Each day must be Full, Half or cleared.';
+    if ('overtime' in d && d.overtime !== undefined && typeof d.overtime !== 'boolean') return 'Overtime must be on or off.';
+    if (d.overtime === true && d.units !== 1) return 'Overtime can only be added to a Full day.';
     if (seen.has(d.date)) return `The day ${d.date} is listed twice.`;
     seen.add(d.date);
   }

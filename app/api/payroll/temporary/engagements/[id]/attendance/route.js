@@ -1,10 +1,10 @@
 /**
  * GET  /api/payroll/temporary/engagements/:id/attendance   the days marked present on this engagement
- * POST /api/payroll/temporary/engagements/:id/attendance   { days: [{ date: 'YYYY-MM-DD', units: 1 | 0.5 | 0 }] }
+ * POST /api/payroll/temporary/engagements/:id/attendance   { days: [{ date: 'YYYY-MM-DD', units: 1 | 0.5 | 0, overtime?: boolean }] }
  *
  * Days present are marked here, on the engagement, by admin / production manager / head of sales (like the Payroll attendance
  * grid). 1 = Full day, 0.5 = Half day, 0 = clear the day. The database function is the authority (engagement must be active,
- * no future days, nothing before the start date, nothing inside the worker's own payroll run, voiding keeps history).
+ * overtime is a flag on a Full day (a fixed amount from settings, snapshotted when marked); no future days, nothing before the start date, nothing inside the worker's own payroll run, voiding keeps history).
  * Actor and role always come from the session, never the request body.
  */
 import { NextResponse } from 'next/server';
@@ -32,7 +32,7 @@ export async function POST(request, props) {
   const b = await readJson(request);
   const msg = validateAttendanceDays(b.days);
   if (msg) return bad(msg);
-  // Only the two fields we expect are forwarded.
-  const days = b.days.map(d => ({ date: d.date, units: d.units }));
+  // Only the fields we expect are forwarded. `overtime` is sent only when the caller set it (omitted = keep the day's current overtime).
+  const days = b.days.map(d => (typeof d.overtime === 'boolean' ? { date: d.date, units: d.units, overtime: d.overtime } : { date: d.date, units: d.units }));
   return rpc('mark_temporary_attendance', { p_engagement: id, p_days: days, p_actor: g.user.id, p_role: g.role });
 }

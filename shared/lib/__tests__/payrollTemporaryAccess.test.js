@@ -176,3 +176,10 @@ test('validateAttendanceDays: Full, Half and clear are accepted; everything else
   for (const u of [0.75, 2, -1, '1', null, undefined]) assert.match(validateAttendanceDays([{ date: '2026-11-10', units: u }]), /Full, Half or cleared/, String(u));
   assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 1 }, { date: '2026-11-10', units: 0.5 }]), /listed twice/);
 });
+
+test('validateAttendanceDays: overtime is an optional on/off flag that only a Full day can carry', () => {
+  assert.equal(validateAttendanceDays([{ date: '2026-11-10', units: 1, overtime: true }, { date: '2026-11-11', units: 1, overtime: false }, { date: '2026-11-12', units: 0.5, overtime: false }, { date: '2026-11-13', units: 1 }]), null);
+  assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 0.5, overtime: true }]), /only be added to a Full day/);
+  assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 0, overtime: true }]), /only be added to a Full day/);
+  for (const v of ['true', 1, 'yes', {}]) assert.match(validateAttendanceDays([{ date: '2026-11-10', units: 1, overtime: v }]), /on or off/, String(v));
+});

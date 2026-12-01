@@ -138,17 +138,17 @@ function SettlementModal({ id, role, userId, settings, onClose, onChanged, onOpe
       {s.reason && <Banner tone="info" message={`Reason: ${s.reason}`} />}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10, marginBottom: 14 }}>
-        {[['Days', fmt(s.units_included)], ['Gross', `KES ${fmt(s.gross_amount)}`], ['Deductions', `KES ${fmt(s.deductions_total)}`], ['Net pay', `KES ${fmt(s.net_amount)}`]].map(([k, v]) => (
+        {[['Days', fmt(s.units_included)], ...(Number(s.overtime_amount) > 0 ? [['Overtime', `KES ${fmt(s.overtime_amount)}`]] : []), ['Gross', `KES ${fmt(s.gross_amount)}`], ['Deductions', `KES ${fmt(s.deductions_total)}`], ['Net pay', `KES ${fmt(s.net_amount)}`]].map(([k, v]) => (
           <div key={k} style={{ background: C.bg, borderRadius: 9, padding: '10px 12px' }}><div style={{ fontSize: 11, color: C.muted, textTransform: 'uppercase' }}>{k}</div><div style={{ fontSize: 16, fontWeight: 800 }}>{v}</div></div>
         ))}
       </div>
 
       <h4 style={{ margin: '4px 0 6px', fontSize: 13 }}>Days included ({d.lines.filter(l => l.active).length})</h4>
       <Table>
-        <thead><tr><th style={th}>Date</th><th style={{ ...th, ...num }}>Days</th><th style={{ ...th, ...num }}>Amount</th></tr></thead>
+        <thead><tr><th style={th}>Date</th><th style={{ ...th, ...num }}>Days</th><th style={{ ...th, ...num }}>Overtime</th><th style={{ ...th, ...num }}>Amount</th></tr></thead>
         <tbody>{d.lines.map(l => (
           <tr key={l.id} style={{ opacity: l.active ? 1 : 0.45 }}>
-            <td style={td}>{fmtD(l.work_date)}</td><td style={{ ...td, ...num }}>{fmt(l.attendance_units)}</td><td style={{ ...td, ...num }}>{fmt(l.line_amount)}</td>
+            <td style={td}>{fmtD(l.work_date)}</td><td style={{ ...td, ...num }}>{fmt(l.attendance_units)}</td><td style={{ ...td, ...num }}>{Number(l.overtime_amount) > 0 ? fmt(l.overtime_amount) : '—'}</td><td style={{ ...td, ...num }}>{fmt(l.line_amount)}</td>
           </tr>))}</tbody>
       </Table>
 

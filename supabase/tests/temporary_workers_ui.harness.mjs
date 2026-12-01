@@ -65,14 +65,14 @@ const route = (method, url, body) => {
     if (method === 'POST') {
       if (backend.refuse) return { __status: 422, error: backend.refuse };
       backend.days = backend.days || [];
-      for (const d of body.days) { backend.days = backend.days.filter(x => x.work_date !== d.date); if (d.units > 0) backend.days.push({ id: 'd-' + d.date, engagement_id: 'e1', work_date: d.date, units: d.units }); }
+      for (const d of body.days) { const old = backend.days.find(x => x.work_date === d.date); backend.days = backend.days.filter(x => x.work_date !== d.date); const ot = d.units === 1 && (typeof d.overtime === 'boolean' ? d.overtime : Number(old?.overtime_amount) > 0); if (d.units > 0) backend.days.push({ id: 'd-' + d.date, engagement_id: 'e1', work_date: d.date, units: d.units, overtime_amount: ot ? 200 : 0 }); }
       return { data: { marked: body.days.length } };
     }
     return { days: backend.days ?? [] };
   }
   if (p.endsWith('/temporary/settlements') && method === 'POST' && backend.refuseEng && body.engagement_id === backend.refuseEng) return { __status: 422, error: 'Your approver is blocked' };
   if (p.endsWith('/temporary/settlements') && method === 'GET') { const st = u.searchParams.get('status'); return { settlements: st ? backend.settlements.filter(x => x.status === st) : backend.settlements }; }
-  if (/\/settlements\/[^/]+$/.test(p) && method === 'GET') { const id = p.split('/').pop(); const s = backend.settlements.find(x => x.id === id); return { settlement: s, lines: [{ id: 'l1', work_date: '2026-11-02', attendance_units: 1, base_amount: 4000, overtime_amount: 0, sunday_amount: 0, line_amount: 4000, active: true }], deductions: backend.deductions[id] || [] }; }
+  if (/\/settlements\/[^/]+$/.test(p) && method === 'GET') { const id = p.split('/').pop(); const s = backend.settlements.find(x => x.id === id); return { settlement: s, lines: (backend.lines || [{ id: 'l1', work_date: '2026-11-02', attendance_units: 1, base_amount: 4000, overtime_amount: 0, sunday_amount: 0, line_amount: 4000, active: true }]), deductions: backend.deductions[id] || [] }; }
   if (p.endsWith('/payout-sheets') && method === 'GET') return { sheets: backend.sheets };
   if (/\/payout-sheets\/[^/]+$/.test(p) && method === 'GET') return { sheet: backend.sheets[0], settlements: backend.sheetSettlements, deductions: [], rows: backend.sheetRows || [] };
   if (/\/payout-sheets\/[^/]+$/.test(p) && method === 'PATCH' && body?.action === 'match') return { data: backend.matchResult || { matched: 1, pending: 1, ambiguous: [], not_found: ['TW-2'], sheet_status: 'exported' } };
@@ -430,6 +430,19 @@ ok('a cancelled sheet is read-only and says it is never reused', /never reused/.
   ok('after saving, the day shows Full and the total is 1', pressed(today).join() === 'Full' && /1 marked/.test(dp().textContent), pressed(today).join());
   await click(q('button', row(today)).find(b => b.textContent === 'Half'));
   ok('tapping Half changes it to half a day (total 0.5)', markCalls().at(-1).body.days[0].units === 0.5 && pressed(today).join() === 'Half' && /0\.5 marked/.test(dp().textContent), dp().textContent.slice(0, 120));
+  // overtime: a flag on a Full day only
+  const otBtn = () => q('button', row(today)).find(b => /Overtime/.test(b.textContent));
+  ok('a Half day offers no Overtime button', !otBtn());
+  await click(q('button', row(today)).find(b => b.textContent === 'Full'));
+  ok('a Full day offers + Overtime (not yet on)', !!otBtn() && otBtn().textContent === '+ Overtime' && otBtn().getAttribute('aria-pressed') === 'false');
+  ok('plain Full sends no overtime key (keeps whatever the day had)', !('overtime' in markCalls().at(-1).body.days[0]));
+  await click(otBtn());
+  ok('tapping Overtime sends overtime: true for that day only', markCalls().at(-1).body.days[0].overtime === true && markCalls().at(-1).body.days[0].units === 1 && markCalls().at(-1).body.days.length === 1, JSON.stringify(markCalls().at(-1).body));
+  ok('the day then shows an overtime badge and a pressed button', /overtime/i.test(row(today).textContent) && otBtn().getAttribute('aria-pressed') === 'true' && otBtn().textContent === '✓ Overtime', row(today).textContent);
+  await click(otBtn());
+  ok('tapping it again sends overtime: false', markCalls().at(-1).body.days[0].overtime === false && otBtn().textContent === '+ Overtime');
+  await click(otBtn()); await click(q('button', row(today)).find(b => b.textContent === 'Half'));
+  ok('changing to Half sends units 0.5 without overtime and removes the button', markCalls().at(-1).body.days[0].units === 0.5 && !('overtime' in markCalls().at(-1).body.days[0]) && !otBtn());
   const n = markCalls().length;
   await click(q('button', row(today)).find(b => b.textContent === 'Half'));
   ok('tapping the option that is already selected sends nothing', markCalls().length === n);
@@ -460,7 +473,13 @@ ok('a cancelled sheet is read-only and says it is never reused', /never reused/.
 
 // ── settlement lines: the paying side sees the day and the amount only ──
 await mount('head_of_sales'); await tab('Settlements'); await click(byText('button', 'Open'));
-ok('the settlement shows Date, Days and Amount per day, with no Base / Overtime / Sunday columns', /Days included/.test(dialog().textContent) && !/Overtime|Sunday/.test(dialog().textContent.replace(/Sunday work/g, '')) && /Amount/.test(dialog().textContent));
+ok('the settlement shows Date, Days, Overtime and Amount per day, with no Base or Sunday columns', /Days included/.test(dialog().textContent) && /Overtime/.test(q('th', dialog()).map(t => t.textContent).join('|')) && !q('th', dialog()).some(t => /Base|Sunday/.test(t.textContent)) && /Amount/.test(dialog().textContent));
+ok('with no overtime there is no Overtime summary card', !q('div', dialog()).some(d => d.textContent === 'Overtime'));
+await unmount();
+// a settlement that includes overtime shows it separately (summary card + per-day column)
+const otLines = [{ id: 'l1', work_date: '2026-11-02', attendance_units: 1, base_amount: 1000, overtime_amount: 200, sunday_amount: 0, line_amount: 1200, active: true }, { id: 'l2', work_date: '2026-11-03', attendance_units: 1, base_amount: 1000, overtime_amount: 0, sunday_amount: 0, line_amount: 1000, active: true }];
+await mount('head_of_sales', { lines: otLines, settlements: [settlement({ base_amount: 2000, overtime_amount: 200, gross_amount: 2200, net_amount: 2200 })] }); await tab('Settlements'); await click(byText('button', 'Open'));
+ok('overtime shows as its own summary figure and per day (200 on the first day, a dash on the second)', q('div', dialog()).some(d => /^Overtime/.test(d.textContent) && /KES 200/.test(d.textContent)) && /1,200/.test(dialog().textContent) && q('tbody tr', dialog())[0].textContent.includes('200') && /—/.test(q('tbody tr', dialog())[1].textContent));
 await unmount();
 
 console.log(`\n${pass} passed, ${fail} failed`);

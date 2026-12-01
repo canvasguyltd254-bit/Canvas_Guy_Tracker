@@ -435,7 +435,7 @@ paying never depends on it. The person paying sees only the project, the days pr
   nothing is deleted. A day in an active settlement cannot be voided; a paid settlement cannot be voided at all.
 - **Rules (database).** Engagement must be active; day not before the start date; not in the future (Nairobi calendar day, `tw_today()`);
   not inside the worker's own payroll run; the expected end date stays a guide only. Employee advisory lock first, then the engagement row.
-- **Money.** Flat agreed daily rate: a Half day is half the rate, a Sunday earns the same rate; no overtime/Sunday parts (columns kept at 0).
+- **Money.** Agreed daily rate: a Half day is half the rate, a Sunday earns the same rate; no Sunday part (column kept at 0). Overtime: see "Overtime" below.
   Threshold (3 days), early/close-out, max-days warning, deductions, admin approval above the limit, one settlement per sheet, paid is final: unchanged.
 - **Separation of duties (kept).** The approver cannot be the preparer or anyone who MARKED a day in the settlement; an admin may override with
   a written reason that is stored on the settlement. The payer must differ from the preparer.
@@ -499,3 +499,20 @@ payment appears in the imported ChatPesa statement. This replaces the printed, s
 names any drafts left out. The Due tab has "Prepare all N due settlements": one call per worker with the same rule as the single button (close-out if the engagement
 ended, otherwise threshold), cutoff today; a refusal for one worker is reported by name and never stops the rest. Workers below the threshold are never swept in
 (an early settlement needs a reason). If weekly pay is the norm, an admin can set the threshold to 1 day under Limits. Approval stays a separate person's step.
+
+
+## Overtime (`temporary_workers_overtime.sql`, 2026-12)
+Requested by the workshop: settlements had deductions but no way to add overtime.
+
+- **A flag on a Full day, not a typed amount.** Marking a day present can also tick Overtime. The day then carries a fixed amount from
+  `temporary_worker_settings.overtime_rate_kes` (default KES 200 per overtime day, the same as permanent payroll; admin-only setting).
+  The amount is **snapshotted on the attendance row** (`overtime_amount`) when marked, so changing the setting never alters recorded days.
+- **Half days cannot carry overtime.** Still no Sunday rate.
+- **Settlement.** Each line = base (units × agreed rate) + that day's overtime. The settlement stores `base_amount` and `overtime_amount` separately
+  (`gross = base + overtime`), the screen shows an Overtime card and an Overtime column, and the amount-due figures include it.
+  Deduction limits (% of gross), the admin approval limit and the rolling-window limit all use the gross **including** overtime.
+- **Who and approval.** Same people as marking days (head of sales, production manager, admin). Whoever marked the overtime is the day's marker, so the existing
+  rule applies: the approver cannot be the preparer or anyone who marked a day in the settlement (admin may override with a reason). No separate overtime approval.
+- **Corrections.** Attendance rows stay immutable. Adding or removing overtime voids the old row and writes a new one (history kept; the void reason says
+  "Changed from Full to Full + overtime"). This is blocked while the day is in an active settlement: void the draft settlement, correct the day, prepare again.
+- **Deploy order.** Apply the migration BEFORE deploying the code (the new screens select the new columns).

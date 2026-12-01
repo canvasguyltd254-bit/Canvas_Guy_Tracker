@@ -6,7 +6,7 @@ import { NextResponse } from 'next/server';
 import { guard, rpc, bad, readJson, serviceClient, dbError } from '@/shared/lib/payroll/temporaryServer';
 import { SETTINGS_COLUMNS } from '@/shared/lib/payroll/temporaryAccess';
 
-const NUMERIC = ['settlement_threshold_units', 'admin_approval_limit_kes', 'rolling_window_days', 'deduction_single_limit_kes', 'deduction_total_pct'];
+const NUMERIC = ['settlement_threshold_units', 'admin_approval_limit_kes', 'rolling_window_days', 'deduction_single_limit_kes', 'deduction_total_pct', 'overtime_rate_kes'];
 
 export async function GET() {
   const g = await guard(); if (g.error) return g.error;
