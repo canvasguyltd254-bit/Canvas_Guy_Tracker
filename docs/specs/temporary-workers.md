@@ -521,7 +521,7 @@ Requested by the workshop: settlements had deductions but no way to add overtime
 
 **Problem.** A Full day was settled without its overtime flag. Attendance is immutable once in a settlement, and reopening the engagement would make the base days payable again. So the fix never touches attendance or the engagement.
 
-**Who and how.** Admin only. `add_missed_overtime(settlement, attendance_ids, reason)`; the amount is always the fixed overtime rate (`temporary_worker_settings.overtime_rate_kes`) × days. No hours, no typed amounts (the API ignores any). `missed_overtime_options(settlement)` tells the UI the mode, the rate and the eligible days.
+**Who and how.** Admin only. `add_verified_missed_overtime` takes a settlement, day IDs and a reason. The database sums the verified fixed rate for each date. A request with even one unverified date is rejected atomically. No hours, no typed amounts. `missed_overtime_options` returns each day with its rate or a null rate if it is unverified.
 
 | Settlement is | What happens |
 |---|---|
@@ -538,8 +538,10 @@ Requested by the workshop: settlements had deductions but no way to add overtime
 - The settlement figures guard stays strict. The only relaxation is a transaction-local flag set by the RPC on a draft, and even then overtime/gross must equal the sum of the lines.
 - Approval: whoever added overtime (or prepared the top-up) can never approve it, admin or not, and the admin override does not apply to this rule. The usual rules (preparer, day markers, limits) still apply. The ChatPesa export/match rules separate the exporter from the preparer as for any settlement.
 
-**Known limit.** There is no rate history. The amount snapshotted is the *current* overtime rate; if the rate changed after the days were worked, the admin sees the rate in the panel before submitting but the database cannot tell which rate applied on those days.
+**Rate evidence.** The migration records the current setting from installation time only and records later setting changes. A completed Nairobi work date is verified automatically only if coverage starts by midnight and the positive rate remains the same for the whole date. A tracked day with a rate change or a zero rate is not payable through this workflow. For dates before full tracking, a database operator can record one exact date with `record_temporary_overtime_rate_evidence(work_date, rate_kes, evidence_ref, verified_by)` only after checking a dated payroll record. Use the real verifier's user ID and an internal reference; do not copy the current setting backward or infer the rate from another worker's payment. This function is not available in the browser or from the app's service role and cannot override the tracked timeline. If there is no evidence, leave the date blocked.
+
+Each top-up line freezes the amount in `overtime_amount` and links it to its immutable rate record with `overtime_rate_id`. Existing paid settlements are untouched. Any older unpaid top-up entered with the previous current-rate rule must be voided and rebuilt with verified rates before approval or payment.
 
 **UI.** Settlement modal, admin only: "Add missed overtime" (day chips, reason, live total) for drafts and paid settlements; guidance box for approved ones; top-up settlements are labelled and offer nothing further.
 
-**Deploy order.** `temporary_workers_overtime.sql`, then `temporary_workers_overtime_topup.sql`, then the code. Staging first.
+**Deploy order.** `temporary_workers_overtime.sql`, then `temporary_workers_overtime_topup.sql`, then `temporary_workers_overtime_topup_rates.sql`, then the code. Staging first. Apply only the missing migrations and keep this order; never run the earlier top-up migration alone after the rate migration.

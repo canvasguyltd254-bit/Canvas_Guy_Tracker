@@ -59,12 +59,13 @@ await db.exec(mig('temporary_workers_stage2.sql'));
 await db.exec(mig('temporary_workers_stage3.sql'));
 await db.exec(mig('temporary_workers_overtime.sql'));
 await db.exec(mig('temporary_workers_overtime_topup.sql'));
+await db.exec(mig('temporary_workers_overtime_topup_rates.sql'));
 ok('migrations apply on top of the real payroll and production v3a/v3b migrations', true);
 ok('stage 1 shipped with damage deductions ON (the state 1b corrects)', damageBefore1b === true);
 ok('stage 1b flips the untouched settings row to OFF', (await val(`SELECT damage_deductions_enabled FROM temporary_worker_settings WHERE id`)) === false);
 ok('stage 1b: the column default is now false', (await val(`SELECT column_default FROM information_schema.columns WHERE table_name='temporary_worker_settings' AND column_name='damage_deductions_enabled'`)) === 'false');
-const runAll = async () => { for (const f of ['temporary_workers_stage1.sql', 'temporary_workers_stage1b.sql', 'temporary_workers_stage1c.sql', 'temporary_workers_stage2.sql', 'temporary_workers_stage3.sql', 'temporary_workers_overtime.sql', 'temporary_workers_overtime_topup.sql']) await db.exec(mig(f)); };
-ok('migrations are idempotent when re-run in order (second run of all five)', await runAll().then(() => true, e => { console.log(e.message); return false; }));
+const runAll = async () => { for (const f of ['temporary_workers_stage1.sql', 'temporary_workers_stage1b.sql', 'temporary_workers_stage1c.sql', 'temporary_workers_stage2.sql', 'temporary_workers_stage3.sql', 'temporary_workers_overtime.sql', 'temporary_workers_overtime_topup.sql', 'temporary_workers_overtime_topup_rates.sql']) await db.exec(mig(f)); };
+ok('migrations are idempotent when re-run in order', await runAll().then(() => true, e => { console.log(e.message); return false; }));
 ok('re-running does not re-enable damage deductions', (await val(`SELECT damage_deductions_enabled FROM temporary_worker_settings WHERE id`)) === false);
 ok('stage 2 retired the Production link: no link function, no time-entry triggers',
   Number(await val(`SELECT count(*) FROM pg_proc WHERE proname IN ('link_assignment_to_engagement','tw_time_entry_insert_guard','tw_time_entry_void_guard','assign_engagement_worker')`)) === 0
@@ -144,7 +145,7 @@ const tx = async (o = {}) => (await one(
 const phoneOf = emp => val(`SELECT phone FROM employees WHERE id=$1`, [emp]);
 const sNum = id => val(`SELECT settlement_num FROM temporary_worker_settlements WHERE id=$1`, [id]);
 const sRow = id => one(`SELECT * FROM temporary_worker_settlements WHERE id=$1`, [id]);
-const addOt = (sid, ids, reason = 'Overtime was worked but not flagged', actor = admin, role = 'admin') => call('add_missed_overtime', sid, arr(ids), reason, actor, role);
+const addOt = (sid, ids, reason = 'Overtime was worked but not flagged', actor = admin, role = 'admin') => call('add_verified_missed_overtime', sid, arr(ids), reason, actor, role);
 const opts = (sid, role = 'admin') => call('missed_overtime_options', sid, role);
 const payFully = async id => {
   const sheet = await sheetFor([id]);
@@ -157,7 +158,11 @@ const payFully = async id => {
 };
 
 await resetSettings();
-q(`UPDATE temporary_worker_settings SET overtime_rate_kes=200`);
+const evidence = (day, rate = 200, ref = 'Fixture: dated Nov payroll rate card') =>
+  call('record_temporary_overtime_rate_evidence', day, rate, ref, admin);
+ok('migration does not backfill past work dates from the current setting',
+  Number(await val(`SELECT count(*) FROM tw_overtime_rate_for_date($1)`, [W[0]])) === 0);
+for (const day of W.slice(0, 5)) await evidence(day);
 const rowsOf = id => q(`SELECT * FROM temporary_worker_settlement_lines WHERE settlement_id=$1 AND active ORDER BY work_date, line_type`, [id]).then(r => r.rows);
 
 // ── DRAFT: fold into the draft ──────────────────────────────────────────────
@@ -167,7 +172,7 @@ const rowsOf = id => q(`SELECT * FROM temporary_worker_settlement_lines WHERE se
   const p = await prep(eng, '2026-11-30', 'close_out'.replace('close_out', 'threshold'));
   ok('baseline draft: 5 days x 550 = 2750', Number(p.gross) === 2750 && Number(p.overtime) === 0);
   const o = await opts(p.id);
-  ok('options: draft -> fold, rate 200, 5 eligible days', o.mode === 'fold' && Number(o.rate) === 200 && o.days.length === 5, JSON.stringify(o));
+  ok('options: draft -> fold, five dated rates, no common-rate fallback', o.mode === 'fold' && !('rate' in o) && o.days.length === 5 && o.days.every(d => Number(d.rate_kes) === 200), JSON.stringify(o));
   await throws('only an admin can add missed overtime', () => addOt(p.id, [ids[0]], 'x', hos1, 'head_of_sales'), /Only an admin/);
   await throws('production manager cannot either', () => addOt(p.id, [ids[0]], 'x', pmApp, 'production_manager'), /Only an admin/);
   await throws('a reason is required', () => addOt(p.id, [ids[0]], '  '), /reason is required/);
@@ -180,20 +185,22 @@ const rowsOf = id => q(`SELECT * FROM temporary_worker_settlement_lines WHERE se
   const ls = await rowsOf(p.id);
   ok('fold: 5 base lines unchanged + 2 overtime lines of exactly 200, with added_by and reason',
     ls.filter(l => l.line_type === 'base').length === 5 && ls.filter(l => l.line_type === 'base').every(l => Number(l.overtime_amount) === 0)
-    && ls.filter(l => l.line_type === 'overtime_topup').length === 2 && ls.filter(l => l.line_type === 'overtime_topup').every(l => Number(l.line_amount) === 200 && l.added_by === admin && /not flagged/.test(l.topup_reason)));
+    && ls.filter(l => l.line_type === 'overtime_topup').length === 2 && ls.filter(l => l.line_type === 'overtime_topup').every(l => Number(l.line_amount) === 200 && l.overtime_rate_id != null && l.added_by === admin && /not flagged/.test(l.topup_reason)));
   ok('the engagement was not reopened and attendance is untouched', (await val(`SELECT count(*) FROM temporary_worker_attendance WHERE engagement_id=$1 AND active AND overtime_amount=0`, [eng])) == 5);
   await throws('the same day cannot be topped up twice (draft)', () => addOt(p.id, [ids[3]]), /Every chosen day/);
   await throws('DB-level: a second active top-up line for the same day is refused even by direct insert',
-    () => q(`INSERT INTO temporary_worker_settlement_lines (settlement_id, attendance_id, work_date, attendance_units, base_amount, overtime_amount, sunday_amount, line_amount, line_type, added_by, topup_reason)
-             VALUES ($1,$2,'2026-11-05',1,0,200,0,200,'overtime_topup',$3,'dup')`, [p.id, ids[3], admin]), /duplicate key|uq_twl_attendance_topup_active/);
+    () => q(`INSERT INTO temporary_worker_settlement_lines (settlement_id, attendance_id, work_date, attendance_units, base_amount, overtime_amount, sunday_amount, line_amount, line_type, added_by, topup_reason, overtime_rate_id)
+             SELECT settlement_id, attendance_id, work_date, attendance_units, base_amount, overtime_amount, sunday_amount, line_amount, line_type, added_by, topup_reason, overtime_rate_id
+             FROM temporary_worker_settlement_lines WHERE settlement_id=$1 AND attendance_id=$2 AND line_type='overtime_topup'`, [p.id, ids[3]]), /duplicate key|uq_twl_attendance_topup_active/);
   ok('options now list only the 3 remaining days', (await opts(p.id)).days.length === 3);
   await throws('direct UPDATE of settlement figures is still refused', () => q(`UPDATE temporary_worker_settlements SET gross_amount=gross_amount+1, net_amount=net_amount+1 WHERE id=$1`, [p.id]), /cannot be edited/);
   await throws('direct UPDATE of overtime to a value not matching the lines is refused even with a stale flag',
     () => q(`UPDATE temporary_worker_settlements SET overtime_amount=overtime_amount+1000, gross_amount=gross_amount+1000, net_amount=net_amount+1000 WHERE id=$1`, [p.id]), /cannot be edited/);
   await throws('a hand-inserted top-up line for a half-day-less/unsettled attendance is refused', async () => {
     const e2 = await engage(await worker(500)); const [a2] = await book(e2, [W[0]]);
-    await q(`INSERT INTO temporary_worker_settlement_lines (settlement_id, attendance_id, work_date, attendance_units, base_amount, overtime_amount, sunday_amount, line_amount, line_type, added_by, topup_reason)
-             VALUES ($1,$2,$3,1,0,200,0,200,'overtime_topup',$4,'x')`, [p.id, a2, W[0], admin]);
+    await q(`INSERT INTO temporary_worker_settlement_lines (settlement_id, attendance_id, work_date, attendance_units, base_amount, overtime_amount, sunday_amount, line_amount, line_type, added_by, topup_reason, overtime_rate_id)
+             SELECT $1,$2,$3,1,0,200,0,200,'overtime_topup',$4,'x',rate_id
+             FROM tw_overtime_rate_for_date($3)`, [p.id, a2, W[0], admin]);
   }, /already in a settlement/);
   // approval rules
   await throws('the admin who added the overtime cannot approve it, even as admin with an override reason', () => approve(p.id, admin, 'admin', 'my own'), /added this overtime/);
@@ -276,10 +283,13 @@ const rowsOf = id => q(`SELECT * FROM temporary_worker_settlement_lines WHERE se
   await call('void_temporary_settlement', r.settlement_id, 'wrong day', admin, 'admin');
   const r2 = await addOt(p.id, [ids[1]], 'right day');
   ok('after voiding a draft top-up, a corrected one can be created', r2.mode === 'topup' && Number((await sRow(r2.settlement_id)).gross_amount) === 200);
-  await throws('the voided top-up\'s day is eligible again but a rate of zero blocks everything', async () => {
-    await q(`UPDATE temporary_worker_settings SET overtime_rate_kes=0`);
-    try { await addOt(p.id, [ids[0]], 'zero'); } finally { await q(`UPDATE temporary_worker_settings SET overtime_rate_kes=200`); }
-  }, /overtime rate is not set/);
+  await q(`UPDATE temporary_worker_settings SET overtime_rate_kes=0`);
+  try {
+    const r3 = await addOt(p.id, [ids[0]], 'Rechecked the old date');
+    ok('setting current rate to zero does not unset a proven historical rate', Number(r3.added) === 200);
+  } finally {
+    await q(`UPDATE temporary_worker_settings SET overtime_rate_kes=200`);
+  }
 }
 
 // ── Voided settlements; no leaks of figures ─────────────────────────────────
@@ -291,6 +301,79 @@ const rowsOf = id => q(`SELECT * FROM temporary_worker_settlement_lines WHERE se
   await throws('browser roles cannot execute the new functions', async () => { await db.exec(`SET ROLE authenticated`); try { await q(`SELECT add_missed_overtime('00000000-0000-0000-0000-000000000000', '{}', 'x', gen_random_uuid(), 'admin')`); } finally { await db.exec(`RESET ROLE`); } }, /permission denied/);
 }
 
-ok('top-up migration re-runs cleanly', await db.exec(mig('temporary_workers_overtime_topup.sql')).then(() => true, e => { console.log(e.message); return false; }));
+// ── Historical proof and variable rates within one settlement ──
+{
+  const observed = () => val(`SELECT count(*) FROM temporary_worker_overtime_rate_history WHERE work_date IS NULL`);
+  const count = Number(await observed());
+  await call('set_temporary_worker_settings', { overtime_rate_kes: 400 }, admin, 'admin');
+  await call('set_temporary_worker_settings', { overtime_rate_kes: 400 }, admin, 'admin');
+  ok('only a real settings change appends an observation', Number(await observed()) === count + 1);
+  await throws('legacy evidence needs a nonblank reference', () => evidence(W[5], 200, ' '), /reference and verifier/);
+  await throws('a dated evidence record cannot be added twice', () => evidence(W[0], 500), /duplicate key/);
+  await throws('rate evidence is immutable', () => q(`UPDATE temporary_worker_overtime_rate_history SET rate_kes=450 WHERE work_date=$1`, [W[0]]), /immutable/);
+  for (const role of ['authenticated','service_role']) {
+    await db.exec(`SET ROLE ${role}`);
+    try {
+      await throws(`${role} cannot invent dated evidence`, () => evidence(W[5], 999), /permission denied/);
+    } finally { await db.exec('RESET ROLE'); }
+  }
+  const eng = await engage(await worker(550));
+  const ids = await book(eng, [W[0], W[4], W[5]]);
+  const p = await prep(eng, '2026-11-30');
+  const before = JSON.stringify(await sRow(p.id));
+  const unknown = (await opts(p.id)).days.find(d => d.work_date === W[5]);
+  ok('unproved day remains visible and unselectable (null rate)', unknown?.rate_kes === null);
+  await throws('one unverified day refuses the whole fold', () => addOt(p.id, [ids[0],ids[2]]), /HISTORICAL_OVERTIME_RATE_UNVERIFIED.*2026-11-07/);
+  ok('rejected mixed selection does not change money or add a line', JSON.stringify(await sRow(p.id)) === before && (await rowsOf(p.id)).length === 3);
+  await approve(p.id, hos2, 'head_of_sales'); await payFully(p.id);
+  const paid = JSON.stringify(await sRow(p.id));
+  await throws('one unverified day also refuses the whole paid top-up', () => addOt(p.id, [ids[0],ids[2]]), /HISTORICAL_OVERTIME_RATE_UNVERIFIED/);
+  ok('no separate draft was created by the failed paid request', Number(await val(`SELECT count(*) FROM temporary_worker_settlements WHERE topup_of=$1`, [p.id])) === 0);
+  const evidenceId = await evidence(W[5], 275, 'Fixture: revised dated overtime rate card');
+  const t = await addOt(p.id, [ids[0], ids[2]]);
+  const lines = await rowsOf(t.settlement_id);
+  ok('paid: 200 + 275, not 2 × current 400, original row unchanged',
+    Number(t.added) === 475 && lines.map(l => Number(l.overtime_amount)).join() === '200,275' &&
+    String(lines[1].overtime_rate_id) === String(evidenceId) && JSON.stringify(await sRow(p.id)) === paid);
+  await throws('direct top-up cannot insert a guessed rate despite valid evidence id',
+    () => q(`INSERT INTO temporary_worker_settlement_lines (settlement_id,attendance_id,work_date,attendance_units,base_amount,overtime_amount,sunday_amount,line_amount,line_type,added_by,topup_reason,overtime_rate_id)
+      SELECT $1,l.attendance_id,l.work_date,1,0,999,0,999,'overtime_topup',$3,'guess',h.id
+      FROM temporary_worker_settlement_lines l JOIN temporary_worker_overtime_rate_history h USING (work_date)
+      WHERE l.settlement_id=$2 AND l.attendance_id=$4`, [t.settlement_id,p.id,admin,ids[1]]), /HISTORICAL_OVERTIME_RATE_UNVERIFIED/);
+  await call('set_temporary_worker_settings', { overtime_rate_kes: 600 }, admin, 'admin');
+  ok('saved line amounts do not move with settings', (await rowsOf(t.settlement_id)).map(l => Number(l.line_amount)).join() === '200,275');
+  const foldedEng = await engage(await worker(550));
+  const foldedIds = await book(foldedEng, [W[0], W[4], W[5]]);
+  const folded = await prep(foldedEng, '2026-11-30');
+  ok('draft also sums the work-date rates rather than using the current rate', Number((await addOt(folded.id,[foldedIds[0],foldedIds[2]])).added) === 475);
+}
+
+{
+  // Model a legacy draft line already present when the new insert guard was installed.
+  const eng = await engage(await worker(550));
+  const [first] = await book(eng, W.slice(0, 3));
+  const p = await prep(eng, '2026-11-30');
+  await db.exec('ALTER TABLE temporary_worker_settlement_lines DISABLE TRIGGER trg_tw_topup_rate');
+  try {
+    await q(`INSERT INTO temporary_worker_settlement_lines (settlement_id,attendance_id,work_date,attendance_units,base_amount,overtime_amount,sunday_amount,line_amount,line_type,added_by,topup_reason)
+      VALUES ($1,$2,$3,1,0,600,0,600,'overtime_topup',$4,'Legacy line')`, [p.id,first,W[0],admin]);
+  } finally { await db.exec('ALTER TABLE temporary_worker_settlement_lines ENABLE TRIGGER trg_tw_topup_rate'); }
+  await throws('a legacy unverified draft is blocked from approval', () => approve(p.id), /HISTORICAL_OVERTIME_RATE_UNVERIFIED/);
+  await call('void_temporary_settlement', p.id, 'Rebuild with verified rates', admin, 'admin');
+  ok('an unverified draft can still be voided and rebuilt', await st(p.id) === 'voided');
+}
+
+// Simulated history for the automatic path. Nairobi midnight is 21:00 UTC.
+await q(`INSERT INTO temporary_worker_overtime_rate_history(recorded_at,rate_kes) VALUES
+  ('2026-11-08T21:00:00Z',215), ('2026-11-09T21:00:00Z',240),
+  ('2026-11-11T08:00:00Z',260), ('2026-11-11T21:00:00Z',0)`);
+const checkRate = day => val(`SELECT rate_kes FROM tw_overtime_rate_for_date($1)`,[day]);
+ok('rate observations respect Nairobi midnight', Number(await checkRate(W[6])) === 215 && Number(await checkRate(W[7])) === 240);
+ok('a mid-day change cannot be certified as a single daily rate', await checkRate(W[8]) === null);
+ok('disabled-rate days have no payable overtime rate', await checkRate(W[9]) === null);
+await throws('manual evidence cannot override a tracked work date', () => evidence(W[8], 240), /cannot overwrite or contradict/);
+const beforeRerun = Number(await val(`SELECT count(*) FROM temporary_worker_overtime_rate_history`));
+ok('verified-rate migration re-runs without changing data', await db.exec(mig('temporary_workers_overtime_topup_rates.sql')).then(async () =>
+  Number(await val(`SELECT count(*) FROM temporary_worker_overtime_rate_history`)) === beforeRerun, e => { console.log(e.message); return false; }));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

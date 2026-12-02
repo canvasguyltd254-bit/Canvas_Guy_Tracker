@@ -410,7 +410,7 @@ await invalid('malformed JSON body is treated as empty', () => R.settlement.PATC
   reset('admin');
   const r = await run(() => post({ attendance_ids: [DAY, DAY, DAY2], reason: '  Worked late on both days  ', amount: 99999, hours: 12, p_role: 'head_of_sales', p_actor: ID2, rate: 1 }));
   const c = calls.rpc[0];
-  ok('overtime POST: admin → add_missed_overtime, 201', r.status === 201 && c && c.name === 'add_missed_overtime');
+  ok('overtime POST: admin → add_verified_missed_overtime, 201', r.status === 201 && c && c.name === 'add_verified_missed_overtime');
   ok('overtime POST: only ids (de-duplicated) and the trimmed reason are sent; session actor and role', c.args.p_settlement === ID && c.args.p_attendance_ids.join() === `${DAY},${DAY2}` && c.args.p_reason === 'Worked late on both days' && c.args.p_actor === UID && c.args.p_role === 'admin', JSON.stringify(c));
   ok('overtime POST: amounts, hours, rate, role and actor in the body are ignored', JSON.stringify(Object.keys(c.args).sort()) === '["p_actor","p_attendance_ids","p_reason","p_role","p_settlement"]');
   for (const [name, body, re] of [
@@ -423,6 +423,12 @@ await invalid('malformed JSON body is treated as empty', () => R.settlement.PATC
   reset('admin'); rpcResult = { data: null, error: { code: 'P0001', message: 'This settlement is approved. Overtime cannot be added under an approval or a payout sheet.' } };
   const ap = await run(() => post({ attendance_ids: [DAY], reason: 'Worked late' }));
   ok('overtime POST: the database refusal for an approved settlement reaches the user as a 422', ap.status === 422 && /Overtime cannot be added/.test(ap.body.error));
+  reset('admin'); rpcResult = { data: null, error: { code: 'P0001', message: 'HISTORICAL_OVERTIME_RATE_UNVERIFIED: No verified overtime rate for 2026-11-02.' } };
+  const rate = await run(() => post({ attendance_ids: [DAY], reason: 'Worked late' }));
+  ok('overtime POST: unverified date is a clear 422', rate.status === 422 && rate.body.code === 'HISTORICAL_OVERTIME_RATE_UNVERIFIED' && rate.body.error === 'No verified overtime rate for 2026-11-02.');
+  reset('admin'); rpcResult = { data: null, error: { code: 'PGRST202', message: 'Function not in schema cache' } };
+  const setup = await run(() => post({ attendance_ids: [DAY], reason: 'Worked late' }));
+  ok('overtime POST: missing migration never falls back to the old unsafe RPC', setup.status === 503 && calls.rpc.length === 1 && calls.rpc[0].name === 'add_verified_missed_overtime');
   reset('head_of_sales'); await run(() => R.overtime.GET(req('GET'), P()));
   ok('overtime GET: calls missed_overtime_options with the session role', calls.rpc[0].name === 'missed_overtime_options' && calls.rpc[0].args.p_role === 'head_of_sales' && calls.rpc[0].args.p_settlement === ID);
 }

@@ -490,20 +490,20 @@ ok('overtime shows as its own summary figure and per day (200 on the first day, 
 await unmount();
 
 // ── missed overtime top-up (admin only) ──
-const OTD = [{ attendance_id: '00000000-0000-4000-8000-000000000001', work_date: '2026-11-02' }, { attendance_id: '00000000-0000-4000-8000-000000000002', work_date: '2026-11-03' }, { attendance_id: '00000000-0000-4000-8000-000000000003', work_date: '2026-11-04' }];
+const OTD = [{ attendance_id: '00000000-0000-4000-8000-000000000001', work_date: '2026-11-02', rate_kes: 200 }, { attendance_id: '00000000-0000-4000-8000-000000000002', work_date: '2026-11-03', rate_kes: 250 }, { attendance_id: '00000000-0000-4000-8000-000000000003', work_date: '2026-11-04', rate_kes: null }];
 {
   const openFirst = async (role, over) => { await mount(role, over); await tab('Settlements'); await click(byText('button', 'Open')); };
   await openFirst('head_of_sales', { otOptions: { mode: 'fold', rate: 200, days: OTD }, settlements: [settlement({ status: 'draft' })] });
   ok('head of sales never sees the missed-overtime panel and no options call is made', !/Add missed overtime/.test(dialog().textContent) && !calls.some(c => /\/overtime/.test(c.url))); await unmount();
 
   await openFirst('admin', { otOptions: { mode: 'fold', rate: 200, days: OTD }, settlements: [settlement({ status: 'draft' })] });
-  ok('admin on a draft sees the panel with the fixed rate and no amount field', /Add missed overtime/.test(dialog().textContent) && /KES 200 per day/.test(dialog().textContent) && !q('input[inputmode=decimal]', dialog()).some(i => /overtime/i.test(i.placeholder || '')));
+  ok('admin sees each dated rate, no amount field', /Add missed overtime/.test(dialog().textContent) && /02 Nov 2026 · KES 200/.test(dialog().textContent) && /03 Nov 2026 · KES 250/.test(dialog().textContent) && !q('input[inputmode=decimal]', dialog()).some(i => /overtime/i.test(i.placeholder || '')));
   ok('draft wording: added to this draft, engagement not reopened', /added to this draft/.test(dialog().textContent) && /not reopened/.test(dialog().textContent));
   const submitBtn = () => byText('button', 'Add overtime to this draft', dialog());
   ok('submit is disabled until days and a reason are given', submitBtn().disabled);
-  await click(exactBtn('02 Nov 2026', dialog()) || q('button', dialog()).find(b => /02 Nov/.test(b.textContent)));
-  await click(q('button', dialog()).find(b => /03 Nov/.test(b.textContent)));
-  ok('live total: 2 days · KES 400', /2 days · KES 400/.test(dialog().textContent), dialog().textContent.slice(-200));
+  ok('unverified date is visible but disabled', q('button', dialog()).some(b => /04 Nov.*Rate not verified/.test(b.textContent) && b.disabled));
+  await click(byText('button', 'All verified days', dialog()));
+  ok('verified rates add to 2 days · KES 450; all skips unverified days', /2 days · KES 450/.test(dialog().textContent), dialog().textContent.slice(-200));
   ok('still disabled without a reason', submitBtn().disabled);
   const reasonIn = q('input', dialog()).find(i => /Worked late/.test(i.placeholder || ''));
   await type(reasonIn, 'hi'); ok('a too-short reason keeps it disabled', submitBtn().disabled);

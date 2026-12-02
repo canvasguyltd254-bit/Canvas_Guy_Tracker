@@ -120,11 +120,12 @@ export function mapTemporaryDbError(error) {
     if (/^Not allowed/.test(message)) return { status: 403, body: { error: 'You are not allowed to do that.', code: 'FORBIDDEN' } };
     if (/ not found$/i.test(message) || /^Worker not found/.test(message)) return { status: /Ask an administrator/.test(message) ? 422 : 404, body: { error: message, code: /Ask an administrator/.test(message) ? 'WORKER_NOT_REGISTERED' : 'NOT_FOUND' } };
     if (/^TEMP_ENGAGEMENT_OVERLAP:/.test(message)) return { status: 422, body: { error: message.replace(/^TEMP_ENGAGEMENT_OVERLAP:\s*/, ''), code: 'TEMP_ENGAGEMENT_OVERLAP' } };
+    if (/^HISTORICAL_OVERTIME_RATE_UNVERIFIED:/.test(message)) return { status: 422, body: { error: message.replace(/^HISTORICAL_OVERTIME_RATE_UNVERIFIED:\s*/, ''), code: 'HISTORICAL_OVERTIME_RATE_UNVERIFIED' } };
     return { status: 422, body: { error: message, code: 'RULE' } };
   }
   // The migration has not been applied (or Supabase has not reloaded its schema cache since): say so plainly.
   if (['42P01', '42883', '42703', 'PGRST200', 'PGRST202', 'PGRST205'].includes(code)) {
-    return { status: 503, body: { error: 'Temporary workers is not set up on this database yet. An administrator must run the temporary_workers_stage1, temporary_workers_stage1b, temporary_workers_stage1c, temporary_workers_stage2 and temporary_workers_stage3 migrations (in that order; plus temporary_workers_overtime and temporary_workers_overtime_topup where those features are used), then reload the Supabase schema cache.', code: 'SETUP_INCOMPLETE' } };
+    return { status: 503, body: { error: 'Temporary workers is not set up on this database yet. An administrator must run the temporary_workers_stage1, temporary_workers_stage1b, temporary_workers_stage1c, temporary_workers_stage2 and temporary_workers_stage3 migrations in order. For overtime, also apply temporary_workers_overtime, temporary_workers_overtime_topup and temporary_workers_overtime_topup_rates in order, then reload the Supabase schema cache.', code: 'SETUP_INCOMPLETE' } };
   }
   if (code === '23505') return { status: 409, body: { error: 'That already exists or was changed by someone else. Refresh and try again.', code: 'CONFLICT' } };
   if (code.startsWith('23')) return { status: 409, body: { error: 'That change is not allowed in the current state.', code: 'NOT_ALLOWED' } };

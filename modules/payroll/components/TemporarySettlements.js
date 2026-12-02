@@ -109,12 +109,17 @@ function MissedOvertime({ settlementId, onChanged }) {
   }
   if (o.mode === 'none') return null;
   if (!Array.isArray(o.days) || !o.days.length) return done ? <Banner tone="info" message={done} /> : null;
-  const total = picked.length * Number(o.rate);
+  const hasRate = (day) => Number.isFinite(Number(day.rate_kes)) && Number(day.rate_kes) > 0;
+  const verified = o.days.filter(hasRate);
+  const selected = verified.filter(d => picked.includes(d.attendance_id));
+  const selectedIds = selected.map(d => d.attendance_id);
+  const total = selected.reduce((cents, d) => cents + Math.round(Number(d.rate_kes) * 100), 0) / 100;
   const toggle = (id) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
-  const v = validateMissedOvertime({ attendance_ids: picked, reason });
+  const v = validateMissedOvertime({ attendance_ids: selectedIds, reason });
   const submit = async () => {
+    if (v.error || busy) return;
     setBusy(true); setError('');
-    const r = await api('POST', `/api/payroll/temporary/settlements/${settlementId}/overtime`, { attendance_ids: picked, reason });
+    const r = await api('POST', `/api/payroll/temporary/settlements/${settlementId}/overtime`, v);
     setBusy(false);
     if (!r.ok) { setError(r.error); return; }
     setPicked([]); setReason('');
@@ -129,21 +134,26 @@ function MissedOvertime({ settlementId, onChanged }) {
         {o.mode === 'topup'
           ? 'This settlement is paid and stays unchanged. A separate overtime-only settlement will be created for approval and payment.'
           : 'The overtime is added to this draft. The engagement is not reopened and the days are not paid again.'}
-        {' '}Fixed rate: KES {fmt(o.rate)} per day (no hours, no custom amounts).
+        {' '}Each day uses its verified fixed rate. No hours or custom amounts.
       </div>
       <Banner message={error} onDismiss={() => setError('')} />
       {done && <Banner tone="info" message={done} />}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
         {o.days.map(d => {
           const on = picked.includes(d.attendance_id);
-          return <Btn key={d.attendance_id} small variant={on ? 'success' : 'secondary'} onClick={() => toggle(d.attendance_id)}>{on ? '✓ ' : ''}{fmtD(d.work_date)}</Btn>;
+          return <Btn key={d.attendance_id} small disabled={!hasRate(d)} variant={on ? 'success' : 'secondary'} onClick={() => toggle(d.attendance_id)}>
+            {on ? '✓ ' : ''}{fmtD(d.work_date)} · {hasRate(d) ? `KES ${fmt(d.rate_kes)}` : 'Rate not verified'}
+          </Btn>;
         })}
-        <Btn small variant="secondary" onClick={() => setPicked(picked.length === o.days.length ? [] : o.days.map(d => d.attendance_id))}>{picked.length === o.days.length ? 'Clear' : 'All days'}</Btn>
+        <Btn small variant="secondary" disabled={!verified.length} onClick={() => setPicked(selected.length === verified.length ? [] : verified.map(d => d.attendance_id))}>
+          {verified.length > 0 && selected.length === verified.length ? 'Clear' : 'All verified days'}
+        </Btn>
       </div>
+      {verified.length < o.days.length && <Banner tone="warn" message="Unverified dates cannot be paid as overtime. Ask payroll to check the dated rate record." />}
       <Field label="Why was it missed?" required><input style={inputStyle} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Worked late on these days; flag not set when marked" /></Field>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
         <Btn disabled={!!v.error} loading={busy} onClick={submit}>{o.mode === 'topup' ? 'Create overtime top-up' : 'Add overtime to this draft'}</Btn>
-        <span style={{ fontSize: 12 }}>{picked.length} day{picked.length === 1 ? '' : 's'} · <strong>KES {fmt(total)}</strong></span>
+        <span style={{ fontSize: 12 }}>{selected.length} day{selected.length === 1 ? '' : 's'} · <strong>KES {fmt(total)}</strong></span>
       </div>
     </div>);
 }
