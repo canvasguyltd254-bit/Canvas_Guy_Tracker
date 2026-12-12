@@ -17,6 +17,7 @@ const cents = n => Math.round(Number(n) * 100);
 export function parseRecordReceipt(body) {
   const b = body || {};
   if (!isDate(b.received_on)) return { error: 'Enter the date the money was received.' };
+  if (typeof b.request_id !== 'string' || !UUID.test(b.request_id)) return { error: 'A valid receipt submission ID is required.' };
   if (!RECEIPT_METHODS.includes(b.method)) return { error: 'Choose how it was paid (cash, mpesa, bank or cheque).' };
   if (b.banked_date != null && b.banked_date !== '' && !isDate(b.banked_date)) return { error: 'The banked date is not a valid date.' };
   const reference = typeof b.reference === 'string' ? b.reference.trim() : '';
@@ -29,15 +30,16 @@ export function parseRecordReceipt(body) {
   for (const a of b.allocations) {
     if (!a || !UUID.test(String(a.order_id))) return { error: 'Every line needs a valid order.' };
     const n = Number(a.amount);
-    if (!Number.isFinite(n) || n <= 0 || Math.abs(cents(n) - n * 100) > 1e-6) return { error: 'Every amount must be positive with at most 2 decimals.' };
-    if (seen.has(a.order_id)) return { error: 'An order can appear only once in a receipt.' };
-    seen.add(a.order_id);
-    allocations.push({ order_id: a.order_id, amount: cents(n) / 100 });
+    if (!Number.isFinite(n) || n <= 0 || n >= 1e10 || Math.abs(cents(n) - n * 100) > 1e-6) return { error: 'Every amount must be positive, in range, with at most 2 decimals.' };
+    const orderId = String(a.order_id).toLowerCase();
+    if (seen.has(orderId)) return { error: 'An order can appear only once in a receipt.' };
+    seen.add(orderId);
+    allocations.push({ order_id: orderId, amount: cents(n) / 100 });
   }
   // The total is the sum of the lines; if the form sent a total it must agree (guards a stale or tampered form).
   const total = allocations.reduce((t, a) => t + cents(a.amount), 0) / 100;
-  if (b.total != null && Math.abs(Number(b.total) - total) > 0.004) return { error: `The lines add up to ${total.toLocaleString('en-KE')}, not the amount entered. Fix the split.` };
-  return { value: { received_on: b.received_on, method: b.method, banked_date: b.banked_date || null, reference, note, allocations, total } };
+  if (b.total != null && (!Number.isFinite(Number(b.total)) || Math.abs(Number(b.total) - total) > 0.004)) return { error: `The lines add up to ${total.toLocaleString('en-KE')}, not the amount entered. Fix the split.` };
+  return { value: { request_id: b.request_id.toLowerCase(), received_on: b.received_on, method: b.method, banked_date: b.banked_date || null, reference, note, allocations, total } };
 }
 
 /** @returns {{ value: object } | { error: string }} */
@@ -60,19 +62,23 @@ export function mapReceiptDbError(error) {
   if (code === 'P0001') {
     if (/^Not allowed/.test(msg)) return { status: 403, code: 'FORBIDDEN', error: 'You are not allowed to do that.' };
     if (/^ORDER_SUSPENDED/.test(msg)) return { status: 409, code: 'ORDER_SUSPENDED', error: 'One of the orders is suspended and cannot receive payments.' };
+    if (/^RECEIPT_REQUEST_CONFLICT:/.test(msg)) return { status: 409, code: 'RECEIPT_REQUEST_CONFLICT', error: 'This submission was already used with different details. Check the statement for the earlier receipt before starting a new one.' };
+    if (/^RECEIPT_BALANCE_CHANGED:/.test(msg)) return { status: 409, code: 'RECEIPT_BALANCE_CHANGED', error: msg.replace(/^RECEIPT_BALANCE_CHANGED:\s*/, '') + '. Refresh the statement and check the split.' };
+    if (/^RECEIPT_INVOICE_UNAVAILABLE:/.test(msg)) return { status: 409, code: 'RECEIPT_INVOICE_UNAVAILABLE', error: 'One of the invoices is no longer eligible. Refresh the statement and choose an open invoice.' };
     if (/not found$/i.test(msg)) return { status: 404, code: 'NOT_FOUND', error: msg };
     return { status: 422, code: 'RULE', error: msg.replace(/^RECEIPT_LOCKED:\s*/, '') };
   }
   if (['42883', '42P01', '42703', 'PGRST202', 'PGRST205'].includes(code)) {
     return { status: 503, code: 'SETUP_INCOMPLETE', error: 'Receipts are not set up on this database yet. An administrator must run payment_receipts.sql, then reload the Supabase schema cache.' };
   }
-  return { status: 500, code: 'INTERNAL', error: 'Something went wrong. Nothing was recorded.' };
+  if (['40001', '40P01'].includes(code)) return { status: 409, code: 'RETRY', error: 'A concurrent save interrupted this receipt. Retry the same submission.' };
+  return { status: 500, code: 'INTERNAL', error: 'Could not confirm the receipt. Retry the same submission.' };
 }
 
 /**
  * Oldest invoice first. `invoices`: [{ orderId, issued, invoice_number, balance }]; amounts in KES.
  * Returns { lines: [{ orderId, amount }], unapplied } computed in cents, so the lines always add up exactly.
- * It is only a starting point for the form: the user can edit every line, and the database re-checks the total.
+ * It is only a starting point for the form: the user can edit every line, and the database re-checks each balance.
  */
 export function apportionOldestFirst(invoices, amount) {
   let left = Math.round(Number(amount) * 100);

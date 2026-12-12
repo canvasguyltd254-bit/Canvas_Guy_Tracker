@@ -1,6 +1,6 @@
 /**
  * POST /api/receipts
- * Body: { received_on, method, banked_date?, reference, note?, allocations: [{ order_id, amount }], total? }
+ * Body: { request_id, received_on, method, banked_date?, reference, note?, allocations: [{ order_id, amount }], total? }
  *
  * Records ONE receipt (e.g. KES 500,000 cash picked up on 3 Dec, banked 4 Dec) applied across several orders, atomically:
  * one payment row per order, all sharing the receipt. Each row is posted to the ledger exactly like a normal payment.
@@ -26,7 +26,7 @@ export async function POST(request) {
 
     const { data, error } = await serviceClient.rpc('record_payment_receipt', {
       p_received_on: v.received_on, p_method: v.method, p_banked_date: v.banked_date, p_reference: v.reference, p_note: v.note,
-      p_allocations: v.allocations, p_actor: user.id, p_role: role,
+      p_allocations: v.allocations, p_actor: user.id, p_role: role, p_request_id: v.request_id,
     });
     if (error) {
       const m = mapReceiptDbError(error);
@@ -35,12 +35,13 @@ export async function POST(request) {
     }
 
     // Ledger posting per payment, best-effort exactly as for a single payment: the money was received, so a posting failure must not hide
-    // the receipt; it is retried from Accounting Review. INVOICE_NOT_POSTED is normal for early payments (deposits).
+    // the receipt; it is retried from Accounting Review. Posting is idempotent by payment ID, so replaying a receipt can also
+    // finish posting if the original request was interrupted. A payment later reversed should not be reposted.
     const warnings = [];
     for (const paymentId of data.payment_ids || []) {
       try {
         const { error: rpcErr } = await serviceClient.rpc('post_customer_payment', { p_payment_id: paymentId, p_posted_by: user.id });
-        if (rpcErr && !String(rpcErr.message || '').includes('INVOICE_NOT_POSTED')) {
+        if (rpcErr && !/\b(?:INVOICE_NOT_POSTED|PAYMENT_REVERSED)\b/.test(String(rpcErr.message || ''))) {
           console.error('post_customer_payment RPC error:', rpcErr);
           warnings.push(paymentId);
         }
@@ -48,9 +49,9 @@ export async function POST(request) {
     }
     return NextResponse.json({
       success: true, data, gl_warning: warnings.length ? `Receipt recorded, but ${warnings.length} payment${warnings.length === 1 ? '' : 's'} could not be posted to the ledger. Retry from Accounting Review.` : null,
-    }, { status: 201 });
+    }, { status: data.replayed ? 200 : 201 });
   } catch (err) {
     console.error('POST /api/receipts:', err);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return NextResponse.json({ error: 'Could not confirm the receipt. Retry the same submission.' }, { status: 500 });
   }
 }

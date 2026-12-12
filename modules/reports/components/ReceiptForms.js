@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { C, Modal, Notice, Btn } from "@/shared/ui/ds";
 import { apportionOldestFirst } from "@/shared/lib/payments/receipts";
 
@@ -13,7 +13,7 @@ const num = { ...td, textAlign: "right", fontFamily: C.mono };
 async function post(url, body) {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error || "Could not save. Nothing was recorded.");
+  if (!res.ok || !json?.success) throw new Error(json?.error || "Could not confirm the save.");
   return json;
 }
 
@@ -30,6 +30,8 @@ export function RecordReceiptModal({ statement, today, onClose, onDone }) {
   const [lines, setLines] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const requestKey = useRef(null);
+  const saving = useRef(false);
 
   const cents = v => Math.round((Number(v) || 0) * 100);
   const applied = Object.values(lines).reduce((t, v) => t + cents(v), 0);
@@ -45,11 +47,18 @@ export function RecordReceiptModal({ statement, today, onClose, onDone }) {
     setError(r.unapplied > 0 ? `KES ${kes(r.unapplied)} is more than these invoices owe. Reduce the amount, or record the rest against an order separately.` : "");
   };
   const submit = async () => {
+    if (!ready || saving.current) return;
+    saving.current = true;
     setBusy(true); setError("");
     try {
-      const json = await post("/api/receipts", { received_on: date, method, banked_date: banked || null, reference, note, allocations: lineList, total: total / 100 });
-      onDone(`Receipt of KES ${kes(total / 100)} recorded across ${lineList.length} invoice${lineList.length === 1 ? "" : "s"}.${json.gl_warning ? ` ${json.gl_warning}` : ""}`);
-    } catch (e) { setError(e.message); setBusy(false); }
+      // Keep the key even after a lost response or an edit to the same form.
+      // A committed request with edited details is rejected, not re-recorded.
+      requestKey.current ??= crypto.randomUUID();
+      const json = await post("/api/receipts", { request_id: requestKey.current, received_on: date, method, banked_date: banked || null, reference, note, allocations: lineList, total: total / 100 });
+      onDone(`Receipt of KES ${kes(total / 100)} ${json.data?.replayed ? "already recorded" : "recorded"} across ${lineList.length} invoice${lineList.length === 1 ? "" : "s"}.${json.gl_warning ? ` ${json.gl_warning}` : ""}`);
+    } catch (e) {
+      setError(`${e.message} If the save was interrupted, retry here without starting a new receipt.`);
+    } finally { saving.current = false; setBusy(false); }
   };
 
   return (

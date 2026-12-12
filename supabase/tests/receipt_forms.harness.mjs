@@ -21,7 +21,11 @@ const { React, act, createRoot, RecordReceiptModal, GroupPaymentsModal } = windo
 
 let pass = 0, fail = 0, calls = [], respond = { ok: true, status: 201, json: { success: true, data: {}, gl_warning: null } };
 const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log(`${c ? 'PASS' : 'FAIL'}  ${n}${c ? '' : '  ' + x}`); };
-globalThis.fetch = window.fetch = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); return { ok: respond.ok, status: respond.status, json: async () => respond.json }; };
+globalThis.fetch = window.fetch = async (url, init) => {
+  calls.push({ url, body: JSON.parse(init.body) });
+  if (respond.interrupted) throw new TypeError('Connection interrupted');
+  return { ok: respond.ok, status: respond.status, json: async () => respond.json };
+};
 const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(r => setTimeout(r, 10)); }); };
 const q = (s) => [...document.querySelectorAll(s)];
 const byText = (tag, t) => q(tag).find(e => e.textContent.trim().startsWith(t));
@@ -56,7 +60,17 @@ await click(submit());
 const c = calls[0];
 ok('POST /api/receipts carries date, method, reference and exactly the three lines', c && c.url === '/api/receipts' && c.body.received_on === '2026-12-12' && c.body.method === 'cash' && c.body.reference === 'Cash pick up'
   && JSON.stringify(c.body.allocations) === JSON.stringify([{ order_id: 'o64', amount: 120800 }, { order_id: 'o76', amount: 112790 }, { order_id: 'o80', amount: 266410 }]) && c.body.total === 500000, JSON.stringify(c));
+ok('form sends a UUID as the submission key', /^[0-9a-f-]{36}$/.test(c?.body.request_id));
 ok('success reports the receipt to the screen', /Receipt of KES 500,000\.00 recorded across 3 invoices/.test(window.__done || ''), window.__done);
+
+calls = []; respond = { interrupted: true }; window.__done = null;
+await mount(React.createElement(RecordReceiptModal, { statement: ST, today: '2026-12-12', onClose() {}, onDone: m => { window.__done = m; } }));
+await type(field('500000'), '120800'); await type(field('Cash pick up'), 'Cash'); await click(byText('button', 'Apportion oldest first')); await click(submit());
+ok('after a lost response the form offers a retry without reporting success', /retry here/.test(document.body.textContent) && !window.__done && !submit().disabled);
+respond = { ok: true, status: 200, json: { success: true, data: { replayed: true } } };
+await click(submit());
+ok('the retry sends the exact same request including its submission key', calls.length === 2 && JSON.stringify(calls[0].body) === JSON.stringify(calls[1].body) && calls[0].body.request_id !== c.body.request_id);
+ok('a replay is shown as already recorded', /already recorded/.test(window.__done || ''));
 
 // a refusal from the server stays on the form with its message
 calls = []; respond = { ok: false, status: 422, json: { error: 'The date received cannot be in the future' } }; window.__done = null;

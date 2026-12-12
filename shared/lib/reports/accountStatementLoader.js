@@ -15,7 +15,7 @@
  */
 
 import { fetchAllRows, fetchByIds } from './fetchAll.js';
-import { buildAccountStatement, SCOPES } from './accountStatement.js';
+import { buildAccountStatement, nairobiDay, SCOPES } from './accountStatement.js';
 import { isIsoDate } from '../customerReport.js';
 import { createHash } from 'node:crypto';
 
@@ -50,7 +50,7 @@ const PAY_FULL = 'id, order_id, amount, description, payment_date, payment_metho
 const PAY_RECEIPT = `${PAY_FULL}, receipt_id`;
 const PAY_BASIC = 'id, order_id, amount, description, payment_date, reversed_at';
 
-export async function loadStatementInputs(client, customerIds, { historical = false } = {}) {
+export async function loadStatementInputs(client, customerIds, { asAt, historical = false } = {}) {
   // Profiles
   const customers = await fetchAllRows(
     (a, b) => client.from('customers').select('id, name, opening_balance, opening_balance_date').in('id', customerIds).order('id').range(a, b),
@@ -90,18 +90,32 @@ export async function loadStatementInputs(client, customerIds, { historical = fa
     }
   }
 
-  // Receipts: one real receipt applied across several orders. The total counts EVERY live payment in it, including payments on orders
-  // that are not on this statement, so the statement can say when only part of a receipt is shown.
+  // Count receipt members as of the SAME cutoff as the statement, including
+  // members on other orders so a genuinely partial receipt is still labelled.
   let receipts = [];
   const receiptIds = [...new Set(payments.map(p => p.receipt_id).filter(Boolean))];
   if (receiptsAvailable && receiptIds.length) {
+    if (!isIsoDate(asAt)) throw new Error('A cutoff date is required to load receipts.');
     const meta = await fetchByIds(receiptIds, ids => fetchAllRows(
       (a, b) => client.from('payment_receipts').select('id, received_on, reference, note').in('id', ids).order('id').range(a, b), { label: 'receipts' }));
     const members = await fetchByIds(receiptIds, ids => fetchAllRows(
-      (a, b) => client.from('order_payments').select('id, receipt_id, amount, reversed_at').in('receipt_id', ids).order('id').range(a, b), { label: 'receipt payments' }));
+      (a, b) => client.from('order_payments').select('id, receipt_id, amount, payment_date, reversed_at').in('receipt_id', ids).order('id').range(a, b), { label: 'receipt payments' }));
+    // For in-scope orders use the exact rows already read for the statement,
+    // so a change between queries can't split their totals and allocations.
+    const byId = new Map([...members, ...payments].map(p => [p.id, p]));
+    const totals = new Map();
+    for (const p of byId.values()) {
+      if (!p.receipt_id || !p.payment_date || p.payment_date > asAt) continue;
+      const reversedOn = nairobiDay(p.reversed_at);
+      if (reversedOn && reversedOn <= asAt) continue;
+      const aggregate = totals.get(p.receipt_id) || { cents: 0, count: 0 };
+      aggregate.cents += Math.round(Number(p.amount) * 100);
+      aggregate.count += 1;
+      totals.set(p.receipt_id, aggregate);
+    }
     receipts = meta.map(m => {
-      const live = members.filter(x => x.receipt_id === m.id && !x.reversed_at);
-      return { ...m, total: live.reduce((t, x) => t + Math.round(Number(x.amount) * 100), 0) / 100, count: live.length };
+      const t = totals.get(m.id);
+      return { ...m, total: (t?.cents ?? 0) / 100, count: t?.count ?? 0 };
     });
   }
 
@@ -136,7 +150,7 @@ export async function loadStatementInputs(client, customerIds, { historical = fa
 /** Load + build. Throws StatementRequestError for bad input, Error for failed reads. */
 export async function buildStatementForRequest(client, searchParams, today, { exporting = false } = {}) {
   const { customerIds, asAt, scope } = parseStatementQuery(searchParams, today);
-  const inputs = await loadStatementInputs(client, customerIds, { historical: asAt < today });
+  const inputs = await loadStatementInputs(client, customerIds, { asAt, historical: asAt < today });
   const statement = buildAccountStatement({ ...inputs, asAt, today, scope });
 
   const extra = [];

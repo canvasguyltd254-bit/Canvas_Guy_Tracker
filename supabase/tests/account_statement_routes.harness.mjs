@@ -19,6 +19,7 @@ const routes = {
   preview: 'app/api/reports/account-statement/route.js',
   csv: 'app/api/reports/account-statement/csv/route.js',
   pdf: 'app/api/reports/account-statement/pdf/route.js',
+  receipts: 'app/api/receipts/route.js',
   groups: 'app/api/reports/statement-groups/route.js',
   groupOne: 'app/api/reports/statement-groups/[id]/route.js',
 };
@@ -145,6 +146,65 @@ for (const t of ['orders', 'order_payments', 'customers']) {
   ok('historical route loads dated suspension evidence', before.b.data?.totals.outstanding === 600 && after.b.data?.totals.outstanding === 0);
   tables.orders[0].suspended_at = suspended_at;
   tables.order_lifecycle_audit.pop();
+}
+// Historical receipt totals and the displayed portions have the same Nairobi cutoff.
+{
+  const first = tables.order_payments[0], receiptId = 'r1';
+  first.receipt_id = receiptId;
+  tables.payment_receipts = [{ id: receiptId, received_on: '2026-01-20', reference: 'Grouped receipt' }];
+  tables.order_payments.push(
+    { ...first, id: 'other-company', order_id: 'o2', amount: 80, reversed_at: '2026-02-04T21:00:00Z' },
+    { ...first, id: 'earlier-reversal', amount: 5, reversed_at: '2026-02-04T20:59:59Z' },
+    { ...first, id: 'future-payment', amount: 2, payment_date: '2026-02-06' },
+  );
+  try {
+    // Query both companies, then just the first: excluded-company payments
+    // still count toward the original receipt if not reversed at the cutoff.
+    const allBefore = await j(await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A},${B}&asAt=2026-02-04&scope=all`)));
+    const scoped = await j(await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A}&asAt=2026-02-04&scope=all`)));
+    const allAfter = await j(await R.preview.GET(req(`/api/reports/account-statement?customerIds=${A},${B}&asAt=2026-02-05&scope=all`)));
+    const before = allBefore.b.data?.receipts[0], partial = scoped.b.data?.receipts[0], after = allAfter.b.data?.receipts[0];
+    ok('receipt as at 4 Feb: includes a later reversal, excludes reversal before cutoff and future payments',
+      before?.total === 480 && before.amount === 480 && before.partial === false && before.reversedAfterCutoff, JSON.stringify(before));
+    ok('receipt total includes allocations on the other company at the same cutoff',
+      partial?.amount === 400 && partial.total === 480 && partial.partial === true, JSON.stringify(partial));
+    ok('receipt as at 5 Feb: the midnight Nairobi reversal now reduces both totals',
+      after?.amount === 400 && after.total === 400 && after.partial === false, JSON.stringify(after));
+  } finally {
+    delete first.receipt_id;
+    delete tables.payment_receipts;
+    tables.order_payments.length = 1;
+  }
+}
+// Recording routes preserve the request key and post the same underlying rows on replay.
+{
+  const calls = [], oldRpc = globalThis.__svc.rpc;
+  let replayed = false, refusal = null;
+  globalThis.__svc.rpc = async (name, args) => {
+    calls.push([name, args]);
+    if (name === 'record_payment_receipt') return refusal
+      ? { data: null, error: { code: 'P0001', message: refusal + ': Conflict' } }
+      : { data: { receipt_id: 'receipt-fixture', payment_ids: ['p1'], replayed }, error: null };
+    return { data: 'posted', error: null };
+  };
+  const body = { request_id: X, received_on: today, method: 'cash', reference: 'Fixture', allocations: [{ order_id: A, amount: 100 }] };
+  const post = changes => R.receipts.POST(req('/api/receipts', { method:'POST', body:JSON.stringify({ ...body, ...changes }) }));
+  try {
+    ok('missing receipt submission key fails before the database', (await post({ request_id: undefined })).status === 400 && calls.length === 0);
+    const created = await j(await post({}));
+    replayed = true;
+    const retry = await j(await post({}));
+    ok('receipt returns 201 for creation and 200 for a replay of the same result',
+      created.s === 201 && retry.s === 200 && retry.b.data?.replayed && retry.b.data.receipt_id === created.b.data?.receipt_id);
+    ok('receipt route forwards the stable key and posts the same payment IDs through the idempotent posting RPC',
+      calls.length === 4 && calls[0][1].p_request_id === X && calls[2][1].p_request_id === X &&
+      calls[1][0] === 'post_customer_payment' && calls[1][1].p_payment_id === calls[3][1].p_payment_id);
+    for (const code of ['RECEIPT_REQUEST_CONFLICT', 'RECEIPT_BALANCE_CHANGED']) {
+      refusal = code;
+      const result = await j(await post({}));
+      ok(`receipt rejects ${code} with 409 and does not post`, result.s === 409 && result.b.code === code && calls.at(-1)[0] === 'record_payment_receipt');
+    }
+  } finally { globalThis.__svc.rpc = oldRpc; }
 }
 // groups
 {
