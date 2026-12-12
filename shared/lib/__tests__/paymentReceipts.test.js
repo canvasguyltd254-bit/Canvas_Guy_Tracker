@@ -36,3 +36,22 @@ test('db errors: rule messages reach the user; internals do not', () => {
   const x = mapReceiptDbError({ code: 'XX000', message: 'secret internals' });
   assert.equal(x.status, 500); assert.doesNotMatch(JSON.stringify(x), /secret/);
 });
+
+import { apportionOldestFirst } from '../payments/receipts.js';
+test('apportion: oldest invoice first, exactly the KNP 3 Dec split (120,800 / 112,790 / 266,410)', () => {
+  const inv = [
+    { orderId: 'o80', issued: '2026-11-28', invoice_number: 'INV-2026-0080', balance: 1590600 },
+    { orderId: 'o64', issued: '2026-11-02', invoice_number: 'INV-2026-0064', balance: 120800 },
+    { orderId: 'o76', issued: '2026-11-23', invoice_number: 'INV-2026-0076', balance: 112790 },
+    { orderId: 'o66', issued: '2026-11-05', invoice_number: 'INV-2026-0066', balance: 0 },
+  ];
+  const r = apportionOldestFirst(inv, 500000);
+  assert.deepEqual(r.lines, [{ orderId: 'o64', amount: 120800 }, { orderId: 'o76', amount: 112790 }, { orderId: 'o80', amount: 266410 }]);
+  assert.equal(r.unapplied, 0);
+});
+test('apportion: more than owed leaves an unapplied remainder; cents stay exact; junk gives nothing', () => {
+  const inv = [{ orderId: 'a', issued: '2026-01-01', invoice_number: 'A', balance: 100.1 }, { orderId: 'b', issued: '2026-01-02', invoice_number: 'B', balance: 0.2 }];
+  assert.deepEqual(apportionOldestFirst(inv, 100.2), { lines: [{ orderId: 'a', amount: 100.1 }, { orderId: 'b', amount: 0.1 }], unapplied: 0 });
+  assert.deepEqual(apportionOldestFirst(inv, 150), { lines: [{ orderId: 'a', amount: 100.1 }, { orderId: 'b', amount: 0.2 }], unapplied: 49.7 });
+  for (const bad of [0, -5, 'x', NaN, null]) assert.deepEqual(apportionOldestFirst(inv, bad), { lines: [], unapplied: 0 });
+});

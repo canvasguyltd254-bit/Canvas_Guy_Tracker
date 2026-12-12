@@ -68,3 +68,23 @@ export function mapReceiptDbError(error) {
   }
   return { status: 500, code: 'INTERNAL', error: 'Something went wrong. Nothing was recorded.' };
 }
+
+/**
+ * Oldest invoice first. `invoices`: [{ orderId, issued, invoice_number, balance }]; amounts in KES.
+ * Returns { lines: [{ orderId, amount }], unapplied } computed in cents, so the lines always add up exactly.
+ * It is only a starting point for the form: the user can edit every line, and the database re-checks the total.
+ */
+export function apportionOldestFirst(invoices, amount) {
+  let left = Math.round(Number(amount) * 100);
+  if (!Number.isFinite(left) || left <= 0) return { lines: [], unapplied: 0 };
+  const open = invoices.filter(i => Number(i.balance) > 0)
+    .sort((a, b) => String(a.issued).localeCompare(String(b.issued)) || String(a.invoice_number).localeCompare(String(b.invoice_number)));
+  const lines = [];
+  for (const i of open) {
+    if (left <= 0) break;
+    const take = Math.min(left, Math.round(Number(i.balance) * 100));
+    lines.push({ orderId: i.orderId, amount: take / 100 });
+    left -= take;
+  }
+  return { lines, unapplied: left / 100 };
+}

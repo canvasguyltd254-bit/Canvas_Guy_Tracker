@@ -7,6 +7,7 @@ import { fetchAllRows } from "@/shared/lib/reports/fetchAll";
 import { searchCustomers, customerOptionLabel } from "@/shared/lib/customerReport";
 import { Segmented, ExportButtons } from "./ReportBar";
 import DrillPanel from "./DrillPanel";
+import { RecordReceiptModal, GroupPaymentsModal } from "./ReceiptForms";
 
 const kes = n => `KES ${(n || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const MAX = 25;
@@ -43,6 +44,7 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [nonce, setNonce] = useState(0);
+  const [receiptModal, setReceiptModal] = useState(null);   // "record" | "group"
 
   useEffect(() => {
     let live = true;
@@ -282,14 +284,18 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
             </table>
           </div>
 
-          <div style={{ fontSize: 13, fontWeight: 800, margin: "4px 0 6px" }}>Payments ({st.payments.length})</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0 6px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: 13, fontWeight: 800 }}>Payments ({st.payments.length}){st.receipts?.some(r => r.grouped) ? ` · ${st.receipts.length} receipts` : ""}</div>
+            <Btn small onClick={() => setReceiptModal("record")}>Record a receipt across invoices…</Btn>
+            <Btn small onClick={() => setReceiptModal("group")}>Group payments as one receipt…</Btn>
+          </div>
           <div style={{ overflow: "auto", background: C.card, border: `1px solid ${C.line}`, borderRadius: C.radius }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead><tr>{["Date", "Company", "Invoice", "Method", "Reference"].map(h => <th key={h} style={th}>{h}</th>)}<th style={{ ...th, textAlign: "right" }}>Amount</th></tr></thead>
+              <thead><tr>{["Receipt", "Date", "Company", "Invoice", "Method", "Reference"].map(h => <th key={h} style={th}>{h}</th>)}<th style={{ ...th, textAlign: "right" }}>Amount</th><th style={{ ...th, textAlign: "right" }}>Invoice balance after</th></tr></thead>
               <tbody>
-                {st.payments.length === 0 && <tr><td colSpan={6} style={{ ...td, color: C.muted, textAlign: "center" }}>No payments recorded.</td></tr>}
+                {st.payments.length === 0 && <tr><td colSpan={8} style={{ ...td, color: C.muted, textAlign: "center" }}>No payments recorded.</td></tr>}
                 {st.payments.map(p => (
-                  <tr key={p.id}><td style={td}>{p.date}</td><td style={td}>{p.company}</td><td style={td}>{p.invoice_number || p.order_num}</td><td style={td}>{p.method}</td><td style={td}>{p.reference}</td><td style={num}>{kes(p.amount)}</td></tr>
+                  <tr key={p.id}><td style={td}>{p.receiptSeq}{p.receiptPart ? " (part)" : ""}</td><td style={td}>{p.date}</td><td style={td}>{p.company}</td><td style={td}>{p.invoice_number || p.order_num}</td><td style={td}>{p.method}</td><td style={td}>{p.reference}</td><td style={num}>{kes(p.amount)}</td><td style={num}>{kes(p.balanceAfter)}</td></tr>
                 ))}
               </tbody>
             </table>
@@ -297,6 +303,8 @@ export default function AccountStatementReport({ today, initialIds = [] }) {
         </>
       )}
 
+      {receiptModal === "record" && state.data && <RecordReceiptModal statement={state.data} today={today} onClose={() => setReceiptModal(null)} onDone={m => { setReceiptModal(null); setMsg(m); setNonce(n => n + 1); }} />}
+      {receiptModal === "group" && state.data && <GroupPaymentsModal statement={state.data} onClose={() => setReceiptModal(null)} onDone={m => { setReceiptModal(null); setMsg(m); setNonce(n => n + 1); }} />}
       {drill && <DrillPanel drill={drill} figure={figureOf(drillId.id)} onClose={() => setDrillId(null)} />}
     </div>
   );
