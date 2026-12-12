@@ -320,3 +320,47 @@ test('statement CSV neutralises formula-like text without changing signed amount
   assert.ok(csv.includes(',-12.34,'));
   assert.ok(!csv.includes(",'-12.34,"));
 });
+
+// The KNP / JW Marriot statement of 12 Dec 2026: payments must read in date order with a running invoice balance.
+const knpDec = () => ({
+  customers: [{ id: 'c1', name: 'KNP Tower Limited | JW Marriot Apartments' }],
+  orders: [
+    ord('o5', 'c1', 'INV-2026-0005', 'ORD-069', 1069440, '2026-08-06', null, { payment_terms: 'custom' }),
+    ord('o64', 'c1', 'INV-2026-0064', 'ORD-132', 2120800, '2026-11-02', '2026-12-02'),
+    ord('o66', 'c1', 'INV-2026-0066', 'ORD-134', 90000, '2026-11-05', null, { payment_terms: 'cash_before' }),
+    ord('o76', 'c1', 'INV-2026-0076', 'ORD-144', 112790, '2026-11-23', '2027-01-22', { payment_terms: '60_day' }),
+    ord('o80', 'c1', 'INV-2026-0080', 'ORD-148', 1590600, '2026-11-28', '2026-12-28'),
+  ],
+  payments: [
+    pay('a1', 'o5', 700000, '2026-08-05', 'Cash Deposit'), pay('a2', 'o5', 1420, '2026-08-19', 'Balance Carried forward from Floor 8'),
+    pay('a3', 'o5', 200000, '2026-08-21', 'Part Balance'), pay('a4', 'o5', 168020, '2026-09-03', 'Final Payment'),
+    pay('b1', 'o64', 1000000, '2026-11-02', 'Deposit', { payment_method: 'bank' }), pay('b2', 'o64', 500000, '2026-11-20', 'Cash Payment', { payment_method: 'bank' }),
+    pay('b3', 'o64', 500000, '2026-11-28', 'Wood Pick-up 3125 BF'), pay('b4', 'o64', 120800, '2026-12-03', 'Cash pick up', { banked_date: '2026-12-04' }),
+    pay('c1', 'o66', 90000, '2026-11-05', 'UK5EV0TR2X Confirmed', { payment_method: 'mpesa' }),
+    pay('d1', 'o76', 112790, '2026-12-03', 'Cash pick up'), pay('e1', 'o80', 266410, '2026-12-03', 'Cash pick up'),
+  ],
+  items: [], asAt: '2026-12-12', today: '2026-12-12', scope: 'all',
+});
+
+test('payments are listed in date order (not grouped by invoice), numbered, each with the invoice balance after it', () => {
+  const s = buildAccountStatement(knpDec());
+  assert.equal(s.totals.settled, 3659440);
+  assert.equal(s.payments.length, 11);
+  const dates = s.payments.map(p => p.date);
+  assert.deepEqual(dates, [...dates].sort(), 'chronological');
+  assert.deepEqual(s.payments.map(p => p.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.equal(s.payments[5].invoice_number, 'INV-2026-0066', '5 Nov M-PESA payment sits between 2 Nov and 20 Nov');
+  assert.equal(s.payments[5].date, '2026-11-05');
+  const after = id => s.payments.find(p => p.id === id).balanceAfter;
+  assert.deepEqual(['a1', 'a2', 'a3', 'a4'].map(after), [369440, 368020, 168020, 0]);
+  assert.deepEqual(['b1', 'b2', 'b3', 'b4'].map(after), [1120800, 620800, 120800, 0]);
+  assert.equal(after('c1'), 0); assert.equal(after('d1'), 0); assert.equal(after('e1'), 1324190);
+});
+
+test('the last "invoice balance after" of every invoice equals that invoice\'s balance', () => {
+  const s = buildAccountStatement(knpDec());
+  for (const i of s.invoices) {
+    const last = s.payments.filter(p => p.invoice_number === i.invoice_number).at(-1);
+    assert.equal(last.balanceAfter, i.balance, i.invoice_number);
+  }
+});

@@ -189,6 +189,9 @@ export function buildAccountStatement({
     }
     if (!isBilled) continue;
     counted.sort((a, b) => (a.date + a.id).localeCompare(b.date + b.id));
+    // Running balance of THIS invoice after each payment, in date order (cents; the last row equals the invoice balance).
+    let running = billed;
+    for (const r of counted) { running -= r.amount; r.balanceAfter = running; }
 
     const balance = billed - settled;
     const status = balance >= TOL ? 'open' : balance <= -TOL ? 'credit' : 'settled';
@@ -218,7 +221,10 @@ export function buildAccountStatement({
   // ── scope ───────────────────────────────────────────────────────────────────
   const inScope = invoices.filter(i => scope === 'all' || i.status !== 'settled');
   const outOfScope = invoices.filter(i => !inScope.includes(i));
-  const payRows = inScope.flatMap(i => i.payments);
+  // Payments are listed strictly by date received (then company, invoice, id), never grouped by invoice; # follows that order.
+  const payRows = inScope.flatMap(i => i.payments)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.company.localeCompare(b.company) || a.invoice_number.localeCompare(b.invoice_number) || String(a.id).localeCompare(String(b.id)));
+  payRows.forEach((p, k) => { p.seq = k + 1; });
 
   // ── figures ─────────────────────────────────────────────────────────────────
   const outstandingOf = list => sum(list, i => Math.max(0, i.balance));
@@ -451,6 +457,7 @@ export function buildAccountStatement({
       id: p.id, orderId: p.orderId, company: p.company, customerId: p.customerId, date: p.date,
       invoice_number: p.invoice_number, order_num: p.order_num, reference: p.reference, method: p.method,
       banked_date: p.banked_date, amount: money(p.amount), reversedAfterCutoff: !!p.reversedOn,
+      seq: p.seq, balanceAfter: money(p.balanceAfter),
     })),
     notes,
     drill,

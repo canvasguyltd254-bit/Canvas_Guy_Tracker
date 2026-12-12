@@ -39,11 +39,11 @@ function fit(doc, str, maxW, font, size) {
   return s;
 }
 // One line of text inside a cell of width w starting at x (6pt inner padding), optionally right-aligned.
-function put(doc, str, x, y, { font = 'Helvetica', size = 7, color = DGRAY, w, right = false, pad = PAD, measured = false } = {}) {
+function put(doc, str, x, y, { font = 'Helvetica', size = 7, color = DGRAY, w, right = false, center = false, pad = PAD, measured = false } = {}) {
   const s = w && !measured ? fit(doc, str, w - 2 * pad, font, size) : String(str ?? '');
   doc.font(font).fontSize(size).fillColor(color);
   const tw = doc.widthOfString(s);
-  doc.text(s, right ? x + w - pad - tw : x + pad, y, { lineBreak: false });
+  doc.text(s, center ? x + (w - tw) / 2 : right ? x + w - pad - tw : x + pad, y, { lineBreak: false });
 }
 
 function brandBand(doc) {
@@ -77,7 +77,7 @@ function heading(doc, y, label) {
 }
 function headRow(doc, y, cols) {
   rect(doc, M, y, CW, HEAD_H, BLACK);
-  cols.forEach(c => put(doc, c.h, c.x, y + 7, { font: 'Helvetica-Bold', size: 7, color: WHITE, right: !!c.r, w: c.w }));
+  cols.forEach(c => put(doc, c.h, c.x, y + 7, { font: 'Helvetica-Bold', size: 7, color: WHITE, right: !!c.r, center: !!c.c, w: c.w }));
   return y + HEAD_H;
 }
 // Cell value: string, { t, bold, color }, or an array of either.
@@ -89,7 +89,7 @@ function measureRow(doc, cols, values) {
       if (o.t == null || o.t === '') return [];
       const font = o.bold ? 'Helvetica-Bold' : 'Helvetica';
       const space = c.w - 2 * PAD;
-      if (c.r) {
+      if (c.r || c.c) {
         // Keep an amount on one line without dropping digits.
         doc.font(font).fontSize(7);
         return [{ ...o, font, size: Math.min(7, 7 * space / (doc.widthOfString(String(o.t)) || space)) }];
@@ -105,7 +105,7 @@ function paintRow(doc, y, cells, i, h, fill) {
     const top = y + (h - (lines.length * LINE_H - 2)) / 2 - 0.5;
     lines.forEach((o, k) => {
       if (!o.t) return;
-      put(doc, o.t, c.x, top + k * LINE_H, { font: o.font, size: o.size, color: o.color || DGRAY, right: !!c.r, w: c.w, measured: true });
+      put(doc, o.t, c.x, top + k * LINE_H, { font: o.font, size: o.size, color: o.color || DGRAY, right: !!c.r, center: !!c.c, w: c.w, measured: true });
     });
   });
   return y + h;
@@ -194,7 +194,7 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
       ensure(70);
       y = heading(doc, y, 'Outstanding by payment due date');
       const cw = CW / st.ageing.length;
-      const CA = st.ageing.map((a, i) => ({ k: a.key, h: a.label, x: M + i * cw, w: cw, r: true }));
+      const CA = st.ageing.map((a, i) => ({ k: a.key, h: a.label, x: M + i * cw, w: cw, c: true }));
       y = headRow(doc, y, CA);
       const row = {}; st.ageing.forEach(a => { row[a.key] = { t: fmt(a.amount), bold: a.amount > 0 }; });
       drawRow(CA, row, 1, { h: ROW1 });
@@ -256,27 +256,29 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
     doc.font('Helvetica').fontSize(7).fillColor(DGRAY).text(`All time: billed KES ${fmt(st.allTime.billed)}, settled KES ${fmt(st.allTime.settled)}, outstanding KES ${fmt(st.allTime.outstanding)}.`, M, y, { lineBreak: false });
     y += 26;
 
-    // Payments
+    // Payments: one chronological list (date received), each with the invoice's balance after that payment.
     if (st.payments.length) {
       ensure(80);
-      y = heading(doc, y, 'Payments received');
+      y = heading(doc, y, 'Payments received (in date order)');
+      const methodLabel = m => ({ mpesa: 'M-PESA', 'm-pesa': 'M-PESA', cash: 'Cash', bank: 'Bank', cheque: 'Cheque' }[String(m || '').toLowerCase()] || m || '');
       const C2 = layout([
-        { k: 'date', h: 'Date', w: 66 }, { k: 'inv', h: 'Invoice', w: 100 }, { k: 'ref', h: 'Reference', w: 196 }, { k: 'method', h: 'Method', w: 72 },
-        { k: 'amount', h: 'Amount (KES)', w: CW - 66 - 100 - 196 - 72, r: true },
+        { k: 'n', h: '#', w: 20 }, { k: 'date', h: 'Date', w: 56 }, { k: 'inv', h: 'Invoice / order', w: 98 }, { k: 'ref', h: 'Reference', w: 138 },
+        { k: 'method', h: 'Method', w: 48 }, { k: 'amount', h: 'Amount', w: 66, r: true }, { k: 'bal', h: 'Invoice balance', w: CW - 20 - 56 - 98 - 138 - 48 - 66, r: true },
       ]);
       y = headRow(doc, y, C2);
-      const ph = multi ? ROW2 : ROW1 + 1;
+      const ph = multi ? ROW3 : ROW2;
       st.payments.forEach((p, i) => {
         drawRow(C2, {
+          n: String(p.seq),
           date: fmtDay(p.date),
-          inv: multi ? [p.invoice_number, { t: p.company, bold: true, color: INK }] : [p.invoice_number],
-          ref: [p.reference, p.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null],
-          method: p.method, amount: { t: fmt(p.amount), bold: true },
+          inv: [p.invoice_number, p.order_num, multi ? { t: p.company, bold: true, color: INK } : null],
+          ref: [p.reference, p.banked_date ? `Banked ${fmtDay(p.banked_date)}` : null, p.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null],
+          method: methodLabel(p.method), amount: { t: fmt(p.amount), bold: true }, bal: fmt(p.balanceAfter),
         }, i, { h: ph });
       });
       if (ensure(TOT_H + 2)) y = headRow(doc, y, C2);
       y = totalRow(doc, y, C2, { date: 'TOTAL', amount: fmt(t.settled) }, '#222222');
-      y += 26;
+      y += 16;
     }
 
     if (st.unappliedReceipts?.length) {
@@ -294,7 +296,7 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
 
     // Notes
     if (st.notes.length) {
-      ensure(50);
+      ensure(36);
       y = heading(doc, y, 'Notes');
       for (const n of st.notes) {
         doc.font('Helvetica').fontSize(7);
