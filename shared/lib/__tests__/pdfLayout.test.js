@@ -97,13 +97,13 @@ test('KNP multi-company register and payments preserve long text, with continued
   const companyDisplay = writes.filter(p => p.size === 7.5 && p.x === layout.PORTRAIT_MARGIN).map(p => p.text).join(' ');
   for (const name of names) assert.ok(companyDisplay.includes(name), name);
   recoverReference(writes, INVOICE, { minX: 42.5, maxX: 138.5, size: 7 });
-  const ref = recoverReference(writes, PAYMENT, { minX: 216.5, maxX: 354.5, size: 7 });
+  const ref = recoverReference(writes, PAYMENT, { minX: 118.5, maxX: 286.5, size: 7 });
   assert.ok(ref.length >= 2);
   assert.ok(find(writes, 'Reversed after the cutoff').y > ref.at(-1).y);
 
   const largeRef = 'GIANTREFERENCE' + 'X'.repeat(6000) + 'BIGTAIL';
   const continued = await draw('statement-continued', () => statementPdf.buildStatementPDF({ statement: statement([COMPANY_A], largeRef) }));
-  const lines = recoverReference(continued, largeRef, { minX: 216.5, maxX: 354.5, size: 7 });
+  const lines = recoverReference(continued, largeRef, { minX: 118.5, maxX: 286.5, size: 7 });
   assert.ok(lines[0].page < lines.at(-1).page);
   for (const page of new Set(lines.map(l => l.page))) {
     assert.ok(continued.some(p => p.page === page && p.text === 'Reference'));

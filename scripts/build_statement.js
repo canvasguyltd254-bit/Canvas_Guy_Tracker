@@ -129,6 +129,15 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
+    // Statements built before receipts existed (or by hand in tests) have no receipts list: every payment is its own receipt.
+    if (!st.receipts) {
+      st.receipts = st.payments.map((p, k) => ({
+        seq: k + 1, date: p.date, reference: p.reference, method: p.method, banked_date: p.banked_date || null, amount: p.amount, total: p.amount,
+        partial: false, grouped: false, reversedAfterCutoff: !!p.reversedAfterCutoff, invoiceCount: 1, appliedTo: p.invoice_number,
+        lines: [{ id: p.id, company: p.company, invoice_number: p.invoice_number, order_num: p.order_num, amount: p.amount, balanceAfter: p.balanceAfter ?? 0, invoiceBilled: 0 }],
+      }));
+      st.payments.forEach((p, k) => { p.receiptSeq = k + 1; p.receiptPart = false; });
+    }
     const multi = st.companies.length > 1;
     const accountName = multi ? `${st.companies.length} companies` : st.companies[0].name;
     let y = brandBand(doc) + 9.5;
@@ -185,7 +194,7 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
     const t = st.totals;
     y = cards(doc, y, [
       { label: `Billed (${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'})`, value: `KES ${fmt(t.billed)}`, fill: BLACK },
-      { label: 'Settled to date', value: `KES ${fmt(t.settled)}`, sub: `${st.payments.length} payment${st.payments.length === 1 ? '' : 's'}`, fill: GREEN_CARD },
+      { label: 'Settled to date', value: `KES ${fmt(t.settled)}`, sub: st.receipts.some(r => r.grouped) ? `${st.receipts.length} receipt${st.receipts.length === 1 ? '' : 's'} · ${st.payments.length} invoice allocation${st.payments.length === 1 ? '' : 's'}` : `${st.payments.length} payment${st.payments.length === 1 ? '' : 's'}`, fill: GREEN_CARD },
       { label: 'Outstanding', value: `KES ${fmt(t.outstanding)}`, fill: CORAL, sub: t.credit > 0 ? `Plus KES ${fmt(t.credit)} unapplied credit` : (t.opening ? `Includes opening balance KES ${fmt(t.opening)}` : undefined) },
     ]);
 
@@ -256,29 +265,77 @@ function buildStatementPDF({ statement: st, generatedBy = '', generatedOn = '' }
     doc.font('Helvetica').fontSize(7).fillColor(DGRAY).text(`All time: billed KES ${fmt(st.allTime.billed)}, settled KES ${fmt(st.allTime.settled)}, outstanding KES ${fmt(st.allTime.outstanding)}.`, M, y, { lineBreak: false });
     y += 26;
 
-    // Payments: one chronological list (date received), each with the invoice's balance after that payment.
+    // Payments as received (one line per real receipt), the apportionment of any lump sum, then every payment applied to its invoice in date order.
     if (st.payments.length) {
-      ensure(80);
-      y = heading(doc, y, 'Payments received (in date order)');
       const methodLabel = m => ({ mpesa: 'M-PESA', 'm-pesa': 'M-PESA', cash: 'Cash', bank: 'Bank', cheque: 'Cheque' }[String(m || '').toLowerCase()] || m || '');
+      const anyGrouped = st.receipts.some(r => r.grouped);
+      ensure(80);
+      y = heading(doc, y, anyGrouped ? 'Payments received (as received)' : 'Payments received (in date order)');
       const C2 = layout([
-        { k: 'n', h: '#', w: 20 }, { k: 'date', h: 'Date', w: 56 }, { k: 'inv', h: 'Invoice / order', w: 98 }, { k: 'ref', h: 'Reference', w: 138 },
-        { k: 'method', h: 'Method', w: 48 }, { k: 'amount', h: 'Amount', w: 66, r: true }, { k: 'bal', h: 'Invoice balance', w: CW - 20 - 56 - 98 - 138 - 48 - 66, r: true },
+        { k: 'n', h: '#', w: 20 }, { k: 'date', h: 'Date', w: 56 }, { k: 'ref', h: 'Reference', w: 168 },
+        { k: 'method', h: 'Method', w: 52 }, { k: 'inv', h: 'Applied to', w: 112 }, { k: 'amount', h: 'Amount (KES)', w: CW - 20 - 56 - 168 - 52 - 112, r: true },
       ]);
       y = headRow(doc, y, C2);
-      const ph = multi ? ROW3 : ROW2;
-      st.payments.forEach((p, i) => {
+      st.receipts.forEach((r, i) => {
+        const single = r.lines[0];
         drawRow(C2, {
-          n: String(p.seq),
-          date: fmtDay(p.date),
-          inv: [p.invoice_number, p.order_num, multi ? { t: p.company, bold: true, color: INK } : null],
-          ref: [p.reference, p.banked_date ? `Banked ${fmtDay(p.banked_date)}` : null, p.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null],
-          method: methodLabel(p.method), amount: { t: fmt(p.amount), bold: true }, bal: fmt(p.balanceAfter),
-        }, i, { h: ph });
+          n: String(r.seq), date: fmtDay(r.date),
+          ref: [r.reference, r.banked_date ? `Banked ${fmtDay(r.banked_date)}` : null, r.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null, r.partial ? { t: `Receipt total KES ${fmt(r.total)}; the rest is applied outside this statement`, bold: true } : null],
+          method: methodLabel(r.method),
+          inv: r.grouped ? `${r.invoiceCount} invoice${r.invoiceCount === 1 ? '' : 's'} – see apportionment` : [single.invoice_number, multi ? { t: single.company, bold: true, color: INK } : null],
+          amount: { t: fmt(r.amount), bold: true },
+        }, i, { h: multi ? ROW3 : ROW2 });
       });
       if (ensure(TOT_H + 2)) y = headRow(doc, y, C2);
       y = totalRow(doc, y, C2, { date: 'TOTAL', amount: fmt(t.settled) }, '#222222');
-      y += 16;
+      y += 22;
+
+      for (const r of st.receipts.filter(x => x.grouped)) {
+        ensure(110);
+        y = heading(doc, y, `Apportionment of receipt #${r.seq}: ${methodLabel(r.method)} of ${fmtDay(r.date)} (KES ${fmt(r.amount)})`);
+        const C4 = layout([
+          { k: 'inv', h: 'Invoice', w: 100 }, { k: 'ord', h: 'Order', w: 84 }, { k: 'applied', h: 'Amount applied', w: 100, r: true },
+          { k: 'billed', h: 'Invoice billed', w: 110, r: true }, { k: 'bal', h: 'Balance after', w: CW - 100 - 84 - 100 - 110, r: true },
+        ]);
+        y = headRow(doc, y, C4);
+        r.lines.forEach((l, i) => drawRow(C4, {
+          inv: [l.invoice_number, multi ? { t: l.company, bold: true, color: INK } : null], ord: l.order_num,
+          applied: { t: fmt(l.amount), bold: true }, billed: fmt(l.invoiceBilled), bal: fmt(l.balanceAfter),
+        }, i, { h: multi ? ROW2 : ROW1 + 1 }));
+        if (ensure(TOT_H + 2)) y = headRow(doc, y, C4);
+        y = totalRow(doc, y, C4, { inv: `TOTAL RECEIPT #${r.seq}`, applied: fmt(r.amount) }, '#222222');
+        y += 7;
+        const how = `${methodLabel(r.method)} received ${fmtDay(r.date)}${r.banked_date ? ` and banked ${fmtDay(r.banked_date)}` : ''}${r.note ? ` (${r.note})` : ''}: one receipt of KES ${fmt(r.total)}, ${r.partial ? `KES ${fmt(r.amount)} of it applied to the invoices above` : `applied across ${r.invoiceCount} invoice${r.invoiceCount === 1 ? '' : 's'} as shown`}.`;
+        doc.font('Helvetica').fontSize(7);
+        const hh = doc.heightOfString(how, { width: CW });
+        ensure(hh + 4);
+        doc.fillColor(DGRAY).text(how, M, y, { width: CW }); y += hh + 20;
+      }
+
+      ensure(80);
+      y = heading(doc, y, 'Payments applied to invoices (in date order)');
+      const C5 = layout([
+        { k: 'date', h: 'Date', w: 56 }, { k: 'rc', h: 'Receipt #', w: 48 }, { k: 'inv', h: 'Invoice / order', w: 112 }, { k: 'ref', h: 'Reference', w: 140 },
+        { k: 'applied', h: 'Applied', w: 66, r: true }, { k: 'bal', h: 'Invoice balance after', w: CW - 56 - 48 - 112 - 140 - 66, r: true },
+      ]);
+      y = headRow(doc, y, C5);
+      const lastOfReceipt = new Set();
+      st.payments.forEach((p, i) => {
+        const firstOfPart = !p.receiptPart || !lastOfReceipt.has(p.receiptSeq);
+        if (p.receiptPart) lastOfReceipt.add(p.receiptSeq);
+        drawRow(C5, {
+          date: firstOfPart ? fmtDay(p.date) : '', rc: p.receiptPart ? `${p.receiptSeq} (part)` : String(p.receiptSeq),
+          inv: [p.invoice_number ? `${p.invoice_number} · ${p.order_num}` : p.order_num, multi ? { t: p.company, bold: true, color: INK } : null],
+          ref: firstOfPart ? [p.reference, p.banked_date ? `Banked ${fmtDay(p.banked_date)}` : null, p.reversedAfterCutoff ? { t: 'Reversed after the cutoff', bold: true } : null] : '',
+          applied: { t: fmt(p.amount), bold: true }, bal: fmt(p.balanceAfter ?? 0),
+        }, i, { h: multi ? ROW3 : ROW2 });
+      });
+      if (ensure(TOT_H + 2)) y = headRow(doc, y, C5);
+      y = totalRow(doc, y, C5, { date: 'TOTAL', applied: fmt(t.settled) }, '#222222');
+      y += 8;
+      doc.font('Helvetica').fontSize(7).fillColor(DGRAY);
+      const note = anyGrouped ? 'Rows follow the date received; a receipt applied to several invoices is split over several rows.' : 'Rows follow the date received.';
+      ensure(12); doc.text(note, M, y, { lineBreak: false }); y += 20;
     }
 
     if (st.unappliedReceipts?.length) {

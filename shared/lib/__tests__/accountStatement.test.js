@@ -364,3 +364,44 @@ test('the last "invoice balance after" of every invoice equals that invoice\'s b
     assert.equal(last.balanceAfter, i.balance, i.invoice_number);
   }
 });
+
+// ── receipts: the 3 Dec cash was ONE KES 500,000 pick-up applied oldest invoice first ──
+const knpWithReceipt = () => {
+  const i = knpDec();
+  const RID = 'r-3dec';
+  i.payments = i.payments.map(p => (['b4', 'd1', 'e1'].includes(p.id) ? { ...p, receipt_id: RID, payment_method: 'cash', banked_date: '2026-12-04' } : p));
+  i.receipts = [{ id: RID, received_on: '2026-12-03', reference: 'Cash pick up', note: null, total: 500000, count: 3 }];
+  return i;
+};
+
+test('receipts: nine receipts, the 3 Dec cash is one line of 500,000 applied to three invoices; totals unchanged', () => {
+  const s = buildAccountStatement(knpWithReceipt());
+  assert.equal(s.totals.settled, 3659440);
+  assert.equal(s.payments.length, 11);
+  assert.equal(s.receipts.length, 9);
+  assert.deepEqual(s.receipts.map(r => r.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(s.receipts.map(r => r.date), [...s.receipts.map(r => r.date)].sort());
+  const r9 = s.receipts[8];
+  assert.equal(r9.amount, 500000); assert.equal(r9.total, 500000); assert.equal(r9.partial, false); assert.equal(r9.grouped, true);
+  assert.equal(r9.invoiceCount, 3); assert.equal(r9.banked_date, '2026-12-04'); assert.equal(r9.reference, 'Cash pick up');
+  assert.deepEqual(r9.lines.map(l => [l.invoice_number, l.amount, l.balanceAfter]), [['INV-2026-0064', 120800, 0], ['INV-2026-0076', 112790, 0], ['INV-2026-0080', 266410, 1324190]]);
+  assert.deepEqual(r9.lines.map(l => l.invoiceBilled), [2120800, 112790, 1590600]);
+  assert.equal(s.receipts[5].invoice_number ?? s.receipts[5].appliedTo, 'INV-2026-0066', 'the 5 Nov M-PESA is receipt 6, in date order');
+  assert.equal(s.receipts.reduce((t, r) => t + r.amount, 0), s.totals.settled, 'receipts add up to settled');
+  assert.deepEqual(s.payments.filter(p => p.receiptPart).map(p => p.receiptSeq), [9, 9, 9]);
+});
+
+test('receipts: without receipt links every payment is its own receipt (nothing is inferred from date or reference)', () => {
+  const s = buildAccountStatement(knpDec());
+  assert.equal(s.receipts.length, 11);
+  assert.ok(s.receipts.every(r => !r.grouped));
+});
+
+test('receipts: part of a receipt on invoices outside the statement is flagged, not hidden', () => {
+  const i = knpWithReceipt();
+  i.receipts = [{ ...i.receipts[0], total: 600000, count: 4 }];       // 100,000 of the lump was applied to an order not on this statement
+  const s = buildAccountStatement(i);
+  const r = s.receipts.find(x => x.grouped);
+  assert.equal(r.amount, 500000); assert.equal(r.total, 600000); assert.equal(r.partial, true);
+  assert.equal(s.totals.settled, 3659440, 'only what is applied on this statement counts');
+});

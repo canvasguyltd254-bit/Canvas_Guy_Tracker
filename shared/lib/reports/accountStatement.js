@@ -85,7 +85,7 @@ export function scopeText(items = []) {
  * @param {'outstanding'|'all'} [input.scope]
  */
 export function buildAccountStatement({
-  customers = [], orders = [], payments = [], corrections = [], items = [], lifecycle = [],
+  customers = [], orders = [], payments = [], receipts = [], corrections = [], items = [], lifecycle = [],
   asAt, today = null, scope = 'outstanding',
 } = {}) {
   if (!isIso(asAt)) throw new Error('A cutoff date (YYYY-MM-DD) is required.');
@@ -179,6 +179,7 @@ export function buildAccountStatement({
         date: pDay, invoice_number: o.invoice_number, order_num: o.order_num || '',
         reference: p.description || '', method: p.payment_method || 'Unspecified',
         banked_date: p.banked_date && p.banked_date <= asAt ? p.banked_date : null, amount: toCents(p.amount),
+        receiptId: p.receipt_id || null,
       };
       if (!pDay || pDay > asAt) { payAfterCutoff.push({ ...row, detail: `Dated ${pDay || 'unknown'}, after the cutoff` }); continue; }
       if (revDay && revDay <= asAt) continue;               // already reversed on the cutoff date: not a payment then
@@ -225,6 +226,34 @@ export function buildAccountStatement({
   const payRows = inScope.flatMap(i => i.payments)
     .sort((a, b) => a.date.localeCompare(b.date) || a.company.localeCompare(b.company) || a.invoice_number.localeCompare(b.invoice_number) || String(a.id).localeCompare(String(b.id)));
   payRows.forEach((p, k) => { p.seq = k + 1; });
+
+  const invoiceBilledById = new Map(inScope.map(i => [i.orderId, i.billed]));
+  // Receipts as received. A receipt is one real lump (e.g. cash picked up and banked once) applied across several invoices; every other
+  // payment is its own receipt. Receipts are numbered by date received; each payment row keeps its own invoice, amount and balance after.
+  const receiptMeta = new Map(receipts.map(r => [r.id, r]));
+  const receiptGroups = new Map();
+  for (const p of payRows) {
+    const key = p.receiptId && receiptMeta.has(p.receiptId) ? p.receiptId : `p:${p.id}`;
+    if (!receiptGroups.has(key)) receiptGroups.set(key, []);
+    receiptGroups.get(key).push(p);
+  }
+  const receiptRows = [...receiptGroups.entries()].map(([key, rows]) => {
+    const meta = receiptMeta.get(key) || null;
+    const amount = sum(rows, r => r.amount);
+    const methods = [...new Set(rows.map(r => r.method))];
+    const banked = [...new Set(rows.map(r => r.banked_date || ''))];
+    return {
+      key, rows, meta, amount, date: rows[0].date, firstSeq: rows[0].seq,
+      reference: meta ? meta.reference : rows[0].reference,
+      method: methods.length === 1 ? methods[0] : 'Mixed',
+      banked_date: banked.length === 1 && banked[0] ? banked[0] : null,
+      total: meta ? toCents(meta.total) : amount,
+    };
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.firstSeq - b.firstSeq);
+  receiptRows.forEach((r, k) => { r.seq = k + 1; r.rows.forEach(p => { p.receiptSeq = r.seq; p.receiptPart = r.rows.length > 1; }); });
+  // Payment rows follow their receipt, so the parts of one lump sit together; # follows this final order.
+  const payRowsOrdered = receiptRows.flatMap(r => r.rows);
+  payRowsOrdered.forEach((p, k) => { p.seq = k + 1; });
 
   // ── figures ─────────────────────────────────────────────────────────────────
   const outstandingOf = list => sum(list, i => Math.max(0, i.balance));
@@ -453,11 +482,22 @@ export function buildAccountStatement({
       flags: { adjustedAfterCutoff: i.adjustedAfter !== 0, legacyIssueDate: i.legacyDate },
     })),
     openingBalances: openings.map(o => ({ customerId: o.customerId, company: o.company, amount: money(o.amount), date: o.date })),
-    payments: payRows.map(p => ({
+    payments: payRowsOrdered.map(p => ({
       id: p.id, orderId: p.orderId, company: p.company, customerId: p.customerId, date: p.date,
       invoice_number: p.invoice_number, order_num: p.order_num, reference: p.reference, method: p.method,
       banked_date: p.banked_date, amount: money(p.amount), reversedAfterCutoff: !!p.reversedOn,
-      seq: p.seq, balanceAfter: money(p.balanceAfter),
+      seq: p.seq, balanceAfter: money(p.balanceAfter), receiptSeq: p.receiptSeq, receiptPart: p.receiptPart,
+    })),
+    receipts: receiptRows.map(r => ({
+      seq: r.seq, date: r.date, reference: r.reference, method: r.method, banked_date: r.banked_date, note: r.meta?.note || null,
+      amount: money(r.amount), total: money(r.total), partial: r.total !== r.amount, grouped: r.rows.length > 1, reversedAfterCutoff: r.rows.some(p => p.reversedOn),
+      invoiceCount: new Set(r.rows.map(p => p.invoice_number)).size,
+      appliedTo: r.rows.length === 1 ? r.rows[0].invoice_number : null,
+      lines: r.rows.map(p => ({
+        id: p.id, orderId: p.orderId, company: p.company, invoice_number: p.invoice_number, order_num: p.order_num,
+        amount: money(p.amount), balanceAfter: money(p.balanceAfter),
+        invoiceBilled: money(invoiceBilledById.get(p.orderId) ?? 0),
+      })),
     })),
     notes,
     drill,

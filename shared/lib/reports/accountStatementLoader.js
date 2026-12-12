@@ -47,6 +47,7 @@ export function parseStatementQuery(searchParams, today) {
 
 const ORDER_COLS = 'id, customer_id, order_num, status, suspended_at, invoice_number, invoice_issued_at, invoice_journal_entry_id, payment_terms, payment_due_date, total_value, created_at';
 const PAY_FULL = 'id, order_id, amount, description, payment_date, payment_method, banked_date, reversed_at';
+const PAY_RECEIPT = `${PAY_FULL}, receipt_id`;
 const PAY_BASIC = 'id, order_id, amount, description, payment_date, reversed_at';
 
 export async function loadStatementInputs(client, customerIds, { historical = false } = {}) {
@@ -73,12 +74,35 @@ export async function loadStatementInputs(client, customerIds, { historical = fa
   ));
   let payments;
   let paymentColumnsMissing = false;
+  let receiptsAvailable = true;
   try {
-    payments = await loadPay(PAY_FULL);
+    payments = await loadPay(PAY_RECEIPT);
   } catch (e) {
-    if (!UNDEFINED_COLUMN.includes(e.cause?.code) || !/\b(payment_method|banked_date)\b/.test(e.cause?.message || '')) throw e;
-    paymentColumnsMissing = true;
-    payments = await loadPay(PAY_BASIC);
+    if (!UNDEFINED_COLUMN.includes(e.cause?.code) || !/\b(payment_method|banked_date|receipt_id)\b/.test(e.cause?.message || '')) throw e;
+    // receipt_id (payment_receipts.sql) and the method / banked-date columns are optional: degrade to what exists, never fail silently.
+    receiptsAvailable = false;
+    try {
+      payments = await loadPay(PAY_FULL);
+    } catch (e2) {
+      if (!UNDEFINED_COLUMN.includes(e2.cause?.code) || !/\b(payment_method|banked_date)\b/.test(e2.cause?.message || '')) throw e2;
+      paymentColumnsMissing = true;
+      payments = await loadPay(PAY_BASIC);
+    }
+  }
+
+  // Receipts: one real receipt applied across several orders. The total counts EVERY live payment in it, including payments on orders
+  // that are not on this statement, so the statement can say when only part of a receipt is shown.
+  let receipts = [];
+  const receiptIds = [...new Set(payments.map(p => p.receipt_id).filter(Boolean))];
+  if (receiptsAvailable && receiptIds.length) {
+    const meta = await fetchByIds(receiptIds, ids => fetchAllRows(
+      (a, b) => client.from('payment_receipts').select('id, received_on, reference, note').in('id', ids).order('id').range(a, b), { label: 'receipts' }));
+    const members = await fetchByIds(receiptIds, ids => fetchAllRows(
+      (a, b) => client.from('order_payments').select('id, receipt_id, amount, reversed_at').in('receipt_id', ids).order('id').range(a, b), { label: 'receipt payments' }));
+    receipts = meta.map(m => {
+      const live = members.filter(x => x.receipt_id === m.id && !x.reversed_at);
+      return { ...m, total: live.reduce((t, x) => t + Math.round(Number(x.amount) * 100), 0) / 100, count: live.length };
+    });
   }
 
   // Corrections recorded after invoicing (table exists once the posted-invoice-edit migration is applied)
@@ -106,7 +130,7 @@ export async function loadStatementInputs(client, customerIds, { historical = fa
       .order('created_at').order('id').range(a, b), { label: 'order suspension history' }
   )) : [];
 
-  return { customers, orders, payments, corrections, items, lifecycle, paymentColumnsMissing, correctionsAvailable };
+  return { customers, orders, payments, receipts, corrections, items, lifecycle, paymentColumnsMissing, correctionsAvailable };
 }
 
 /** Load + build. Throws StatementRequestError for bad input, Error for failed reads. */
